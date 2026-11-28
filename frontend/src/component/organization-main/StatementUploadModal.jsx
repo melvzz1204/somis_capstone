@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   FileKey2,
   Loader2,
   Upload,
@@ -11,15 +13,51 @@ import API from "../../api/axios";
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024;
 
+// Translate raw API failures into short, actionable messages for the treasurer.
+const friendlyStatementError = (requestError) => {
+  const status = requestError?.status;
+  const message = String(requestError?.message || "");
+
+  if (status === 401) {
+    return {
+      title: "The PDF password didn't work.",
+      hint: "Check the password used to protect the file on your phone, then try again.",
+    };
+  }
+  if (status === 422 && /reference number/i.test(message)) {
+    return {
+      title: "No GCash reference numbers were found in that PDF.",
+      hint: "Upload the Transaction History PDF downloaded from GCash.",
+    };
+  }
+  if (status === 422) {
+    return {
+      title: "We couldn't read that PDF.",
+      hint: "Confirm it's a valid GCash Transaction History PDF and that the password is correct, then try again.",
+    };
+  }
+  if (status === 400) {
+    return {
+      title: "The statement and its password are required.",
+      hint: "Choose the PDF file and enter the password used to protect it.",
+    };
+  }
+  return {
+    title: "We couldn't verify the statement right now.",
+    hint: "Check your connection and try again. If it keeps failing, ask the system administrator for help.",
+  };
+};
+
 export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
   const inputRef = useRef(null);
   const [file, setFile] = useState(null);
   const [pdfPassword, setPdfPassword] = useState("");
+  const [showPdfPassword, setShowPdfPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scanStage, setScanStage] = useState("");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
-  const [errorStatus, setErrorStatus] = useState(null);
+  const [errorHint, setErrorHint] = useState("");
   const [result, setResult] = useState(null);
 
   useEffect(() => {
@@ -50,7 +88,7 @@ export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
 
   const chooseFile = (nextFile) => {
     setError("");
-    setErrorStatus(null);
+    setErrorHint("");
     setResult(null);
 
     if (!nextFile) return;
@@ -73,7 +111,7 @@ export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
   const submit = async (event) => {
     event.preventDefault();
     setError("");
-    setErrorStatus(null);
+    setErrorHint("");
     setResult(null);
     setElapsedSeconds(0);
 
@@ -105,13 +143,9 @@ export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
       setScanStage("Statement scan completed.");
       onComplete?.(summary);
     } catch (requestError) {
-      const status = requestError.status
-        ? ` (HTTP ${requestError.status})`
-        : "";
-      setErrorStatus(requestError.status || null);
-      setError(
-        `${requestError.message || "Unable to verify the statement."}${status}`,
-      );
+      const friendly = friendlyStatementError(requestError);
+      setError(friendly.title);
+      setErrorHint(friendly.hint);
       setScanStage("Statement scan stopped.");
     } finally {
       setIsSubmitting(false);
@@ -164,13 +198,12 @@ export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
                 aria-hidden="true"
               />
               <div>
-                <p>{error}</p>
-                <p className="mt-1 text-[11px] font-normal text-rose-700">
-                  The server returned an error while reading the PDF. Check the
-                  backend terminal for the detailed scan log.
-                  {errorStatus === 401 &&
-                    " Re-enter the PDF password and try again."}
-                </p>
+                <p className="font-bold">{error}</p>
+                {errorHint && (
+                  <p className="mt-1 text-[11px] font-normal leading-relaxed text-rose-700">
+                    {errorHint}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -263,15 +296,33 @@ export default function StatementUploadModal({ isOpen, onClose, onComplete }) {
 
           <label className="block text-xs font-bold text-slate-700">
             PDF password
-            <input
-              type="password"
-              value={pdfPassword}
-              onChange={(event) => setPdfPassword(event.target.value)}
-              placeholder="Enter your lastname and last 4 GCash account digits"
-              autoComplete="off"
-              disabled={isSubmitting}
-              className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-800 outline-none focus:border-[#7A610D] focus:ring-2 focus:ring-[#D4AF37]/30"
-            />
+            <div className="relative mt-1.5">
+              <input
+                type={showPdfPassword ? "text" : "password"}
+                value={pdfPassword}
+                onChange={(event) => setPdfPassword(event.target.value)}
+                placeholder="Enter your lastname and last 4 GCash account digits"
+                autoComplete="off"
+                disabled={isSubmitting}
+                className="w-full rounded-xl border border-slate-300 py-2.5 pl-3 pr-11 text-sm font-normal text-slate-800 outline-none focus:border-[#7A610D] focus:ring-2 focus:ring-[#D4AF37]/30"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPdfPassword((visible) => !visible)}
+                disabled={isSubmitting}
+                aria-label={
+                  showPdfPassword ? "Hide PDF password" : "Show PDF password"
+                }
+                title={showPdfPassword ? "Hide password" : "Show password"}
+                className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-xl text-slate-400 hover:text-[#7A610D] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {showPdfPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </label>
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">

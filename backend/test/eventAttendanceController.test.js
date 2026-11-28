@@ -4,7 +4,7 @@ const {
   getCreatedAttendanceCheckpoints,
   getLifecycle,
   parseAttendanceCode,
-  computeAbsentDays,
+  computeMissedCheckpoints,
   STUDENT_MEMBER_ROLES,
 } = require("../src/controllers/eventController");
 
@@ -129,41 +129,38 @@ test("getLifecycle reports upcoming, ongoing, ended, and cancelled events", () =
   });
 });
 
-test("computeAbsentDays fines a student for every missed day of a multi-day event", () => {
-  const dayNumbers = [1, 2, 3, 4, 5];
+const allPhases = (day) => ({
+  day,
+  morningInAt: new Date(),
+  lunchOutAt: new Date(),
+  afternoonInAt: new Date(),
+  afternoonOutAt: new Date(),
+});
 
-  // Never checked in on any of the 5 days.
-  assert.equal(
-    computeAbsentDays({ days: [], status: "Pending" }, dayNumbers, 5),
-    5,
-  );
+test("computeMissedCheckpoints counts every missed checkpoint across all days", () => {
+  // 5 days × 4 checkpoints, no check-ins at all.
+  assert.equal(computeMissedCheckpoints({ days: [] }, 5), 20);
 
-  // Attended only day 1, missed the remaining 4.
+  // One checkpoint on day 1 only — the other 19 are still fined.
   assert.equal(
-    computeAbsentDays(
+    computeMissedCheckpoints(
       { days: [{ day: 1, presentAt: new Date(), morningInAt: new Date() }] },
-      dayNumbers,
       5,
     ),
-    4,
+    19,
   );
 
-  // Attended every day.
+  // Full attendance every day.
   assert.equal(
-    computeAbsentDays(
-      {
-        days: dayNumbers.map((day) => ({ day, presentAt: new Date() })),
-      },
-      dayNumbers,
-      5,
-    ),
+    computeMissedCheckpoints({ days: [1, 2, 3, 4, 5].map(allPhases) }, 5),
     0,
   );
 });
 
-test("computeAbsentDays counts multiple checkpoints in one day only once", () => {
+test("computeMissedCheckpoints counts each checkpoint separately in the same day", () => {
+  // Two of four checkpoints made on day 2 of a 3-day event → 10 missed.
   assert.equal(
-    computeAbsentDays(
+    computeMissedCheckpoints(
       {
         days: [
           {
@@ -173,17 +170,26 @@ test("computeAbsentDays counts multiple checkpoints in one day only once", () =>
           },
         ],
       },
-      [1, 2, 3],
       3,
     ),
-    2,
+    10,
   );
 });
 
-test("computeAbsentDays handles legacy single-day top-level records", () => {
+test("computeMissedCheckpoints does not treat presentAt as a checkpoint", () => {
   assert.equal(
-    computeAbsentDays({ status: "Present", presentAt: new Date() }, [1], 1),
-    0,
+    computeMissedCheckpoints({ days: [{ day: 1, presentAt: new Date() }] }, 1),
+    4,
   );
-  assert.equal(computeAbsentDays({ status: "Pending" }, [1], 1), 1);
+});
+
+test("computeMissedCheckpoints handles legacy single-day top-level records", () => {
+  assert.equal(
+    computeMissedCheckpoints(
+      { status: "Present", presentAt: new Date(), morningInAt: new Date() },
+      1,
+    ),
+    3,
+  );
+  assert.equal(computeMissedCheckpoints({ status: "Pending" }, 1), 4);
 });

@@ -677,12 +677,16 @@ export default function OrgDashboard() {
       [feeId]: !current[feeId],
     }));
 
-  const loadFeeDrives = useCallback(async () => {
-    setIsLoadingFees(true);
+  const loadFeeDrives = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingFees(true);
     setFeeNotice("");
     try {
       const response = await API.get("/fees", {
-        params: { includeArchived: "true" },
+        params: {
+          includeArchived: "true",
+          // Bust any cached GET response on background refreshes.
+          ...(silent ? { _: Date.now() } : {}),
+        },
       });
       const data = response.data || response;
       setFeeDrives(Array.isArray(data) ? data : []);
@@ -690,7 +694,7 @@ export default function OrgDashboard() {
       setFeeDrives([]);
       setFeeNotice(err.message || "Unable to load dues collections.");
     } finally {
-      setIsLoadingFees(false);
+      if (!silent) setIsLoadingFees(false);
     }
   }, []);
 
@@ -776,7 +780,10 @@ export default function OrgDashboard() {
         ),
       );
       closeDueDateEditor(fee._id);
-      showToast("Due date updated.", "success");
+      showToast(
+        response.message || "Due date change submitted for adviser approval.",
+        "success",
+      );
     } catch (err) {
       showToast(err.message || "Failed to update due date.", "error");
     } finally {
@@ -906,6 +913,30 @@ export default function OrgDashboard() {
     navigate,
     user?.role,
   ]);
+
+  // The adviser can approve a due-date extension while the president has this
+  // dashboard open in another tab. Refresh the fee list when the tab becomes
+  // visible again so the approved deadline is reflected without a full reload.
+  useEffect(() => {
+    if (!user) return undefined;
+    const refreshFees = () => {
+      if (document.visibilityState === "visible") loadFeeDrives(true);
+    };
+    window.addEventListener("focus", refreshFees);
+    document.addEventListener("visibilitychange", refreshFees);
+    return () => {
+      window.removeEventListener("focus", refreshFees);
+      document.removeEventListener("visibilitychange", refreshFees);
+    };
+  }, [loadFeeDrives, user]);
+
+  // While the president is on the dues tab, poll quietly so an adviser
+  // decision made in a different browser/session still shows up.
+  useEffect(() => {
+    if (!user || activeTab !== "dues") return undefined;
+    const interval = window.setInterval(() => loadFeeDrives(true), 15_000);
+    return () => window.clearInterval(interval);
+  }, [loadFeeDrives, user, activeTab]);
 
   // Load classes registered under this organization once the profile resolves.
   useEffect(() => {
@@ -1679,22 +1710,31 @@ export default function OrgDashboard() {
                       Adviser approval before it is finalized for students.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        !window.confirm(
-                          "Once this collection is created and a student or member has paid, it cannot be edited. Do you want to continue?",
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => loadFeeDrives(true)}
+                      className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            "Once this collection is created and a student or member has paid, it cannot be edited. Do you want to continue?",
+                          )
                         )
-                      )
-                        return;
-                      setEditingFee(null);
-                      setIsFeeModalOpen(true);
-                    }}
-                    className="shrink-0 rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#601520]"
-                  >
-                    Create Dues Collection
-                  </button>
+                          return;
+                        setEditingFee(null);
+                        setIsFeeModalOpen(true);
+                      }}
+                      className="rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#601520]"
+                    >
+                      Create Dues Collection
+                    </button>
+                  </div>
                 </div>
                 {feeNotice && (
                   <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
@@ -1756,6 +1796,12 @@ export default function OrgDashboard() {
                     // Unique per rendered card so one toggle can never open
                     // another card, even if an id is missing.
                     const cardFeeId = fee._id || `dues-${idx}`;
+                    // An approved fee takes precedence over a stale pending
+                    // request left in client state by an older approval flow.
+                    const pendingChange =
+                      fee.approvalStatus === "approved"
+                        ? null
+                        : fee.pendingDueDateChange;
                     return (
                     <div
                       key={cardFeeId}
@@ -1790,9 +1836,11 @@ export default function OrgDashboard() {
                           >
                             {fee.approvalStatus === "approved"
                               ? "Adviser Approved"
-                              : fee.approvalStatus === "rejected"
-                                ? "Adviser Rejected"
-                                : "Pending Adviser Approval"}
+                              : pendingChange
+                                ? "Due Date Pending Adviser"
+                                : fee.approvalStatus === "rejected"
+                                  ? "Adviser Rejected"
+                                  : "Pending Adviser Approval"}
                           </span>
                         </div>
                       </div>
@@ -1905,7 +1953,17 @@ export default function OrgDashboard() {
                               <div className="flex items-center justify-between text-amber-700 font-bold">
                                 <span>Due Date:</span>
                                 <div className="flex items-center gap-2">
-                                  <span>{formatDueDate(fee.dueDate)}</span>
+                                  <span className="flex items-center gap-1.5">
+                                    {fee.dueDateExtendedFrom && (
+                                      <span
+                                        title={`Extended from ${formatDueDate(fee.dueDateExtendedFrom)}`}
+                                        className="rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-800"
+                                      >
+                                        Extended
+                                      </span>
+                                    )}
+                                    {formatDueDate(fee.dueDate)}
+                                  </span>
                                   {!fee.treasurerArchived && (
                                     <button
                                       type="button"
@@ -1914,8 +1972,12 @@ export default function OrgDashboard() {
                                           ...current,
                                           [fee._id]:
                                             current[fee._id] ??
-                                            (fee.dueDate
-                                              ? new Date(fee.dueDate)
+                                            (pendingChange?.dueDate ||
+                                            fee.dueDate
+                                              ? new Date(
+                                                  pendingChange?.dueDate ||
+                                                    fee.dueDate,
+                                                )
                                                   .toISOString()
                                                   .slice(0, 10)
                                               : ""),
@@ -1927,6 +1989,13 @@ export default function OrgDashboard() {
                                     </button>
                                   )}
                                 </div>
+                                {pendingChange && (
+                                  <p className="text-[10px] font-bold text-amber-700">
+                                    Requested:{" "}
+                                    {formatDueDate(pendingChange.dueDate)} ·
+                                    awaiting adviser approval
+                                  </p>
+                                )}
                               </div>
                               {dueDateDraft[fee._id] !== undefined && (
                                 <div className="flex items-center gap-2">

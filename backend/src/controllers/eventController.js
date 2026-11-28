@@ -1177,34 +1177,26 @@ const configureAttendanceFine = async (req, res) => {
   }
 };
 
-// Counts how many of the event's days a student missed. A day counts as
-// attended only if that day's record has any check-in timestamp. Legacy
-// single-day records stored timestamps at the top level only.
-const computeAbsentDays = (record, dayNumbers, totalDays) => {
-  const presentDays = new Set();
-  for (const day of record?.days || []) {
-    if (
-      day.presentAt ||
-      day.morningInAt ||
-      day.lunchOutAt ||
-      day.afternoonInAt ||
-      day.afternoonOutAt
-    ) {
-      presentDays.add(Number(day.day));
+// Each phase of each event day is its own attendance checkpoint. A checkpoint
+// is considered attended only when its own timestamp was recorded; `presentAt`
+// is just a summary flag and must not excuse the other checkpoints. Legacy
+// single-day records kept the phase timestamps at the top level.
+const computeMissedCheckpoints = (record, totalDays) => {
+  const dailyRecords = new Map(
+    (record?.days || []).map((day) => [Number(day.day), day]),
+  );
+  let missed = 0;
+  for (let dayNumber = 1; dayNumber <= totalDays; dayNumber += 1) {
+    const daily = dailyRecords.get(dayNumber);
+    for (const phase of ATTENDANCE_PHASES) {
+      const field = ATTENDANCE_PHASE_FIELDS[phase];
+      const stamped =
+        Boolean(daily?.[field]) ||
+        (dayNumber === 1 && Boolean(record?.[field]));
+      if (!stamped) missed += 1;
     }
   }
-  if (
-    presentDays.size === 0 &&
-    totalDays === 1 &&
-    (record?.presentAt ||
-      record?.morningInAt ||
-      record?.lunchOutAt ||
-      record?.afternoonInAt ||
-      record?.afternoonOutAt)
-  ) {
-    presentDays.add(1);
-  }
-  return dayNumbers.filter((dayNumber) => !presentDays.has(dayNumber)).length;
+  return missed;
 };
 
 const finalizeEventAttendanceFines = async (req, res) => {
@@ -1257,11 +1249,10 @@ const finalizeEventAttendanceFines = async (req, res) => {
       });
     }
 
-    // The fine is charged per absent day, so a student who misses all days of
-    // a multi-day event (e.g. a 5-day event) is fined 5 × the daily rate.
-    const eventDays = buildAttendanceDays(event);
-    const totalDays = Math.max(1, eventDays.length);
-    const dayNumbers = eventDays.map((day) => Number(day.day));
+    // The fine is charged per missed attendance checkpoint (morning in,
+    // lunch out, afternoon in, afternoon out) on every day of the event.
+    const totalDays = Math.max(1, buildAttendanceDays(event).length);
+    const totalCheckpoints = totalDays * ATTENDANCE_PHASES.size;
 
     const attendees = await EventAttendance.find({ event: event._id })
       .select(
@@ -1270,8 +1261,8 @@ const finalizeEventAttendanceFines = async (req, res) => {
       .lean();
     const fines = [];
     for (const record of attendees) {
-      const absentDays = computeAbsentDays(record, dayNumbers, totalDays);
-      if (absentDays <= 0) {
+      const missedCheckpoints = computeMissedCheckpoints(record, totalDays);
+      if (missedCheckpoints <= 0) {
         await AttendanceFine.deleteOne({
           event: event._id,
           student: record.student,
@@ -1279,7 +1270,7 @@ const finalizeEventAttendanceFines = async (req, res) => {
         continue;
       }
 
-      const fineAmount = amount * absentDays;
+      const fineAmount = amount * missedCheckpoints;
       fines.push(
         await AttendanceFine.findOneAndUpdate(
           { event: event._id, student: record.student },
@@ -1289,9 +1280,9 @@ const finalizeEventAttendanceFines = async (req, res) => {
               member: record.member,
               amount: fineAmount,
               rate: amount,
-              daysAbsent: absentDays,
-              reason: `Absent for ${absentDays} ${
-                absentDays === 1 ? "day" : "days"
+              missedCheckpoints,
+              reason: `Missed ${missedCheckpoints} attendance ${
+                missedCheckpoints === 1 ? "checkpoint" : "checkpoints"
               } from ${event.title}`,
               status: "UNPAID",
             },
@@ -1310,14 +1301,15 @@ const finalizeEventAttendanceFines = async (req, res) => {
       count: fines.length,
       amount,
       totalDays,
+      totalCheckpoints,
       message:
         fines.length > 0
           ? `Generated ${fines.length} attendance ${
               fines.length === 1 ? "fine" : "fines"
-            } (₱${amount.toFixed(2)} per absent day over ${totalDays} ${
-              totalDays === 1 ? "day" : "days"
+            } (₱${amount.toFixed(2)} per missed checkpoint over ${totalCheckpoints} ${
+              totalCheckpoints === 1 ? "checkpoint" : "checkpoints"
             }).`
-          : "No absent days to fine for this event.",
+          : "No missed checkpoints to fine for this event.",
       data: fines,
     });
   } catch (error) {
@@ -1452,7 +1444,7 @@ const getEventAttendance = async (req, res) => {
     // Surface the finalized fine (if any) per student so officers can see the
     // effect of "Finalize absent-student fines" right in the roster.
     const fineRecords = await AttendanceFine.find({ event: event._id })
-      .select("student amount rate daysAbsent status")
+      .select("student amount rate missedCheckpoints status")
       .lean();
     const fineByStudent = new Map(
       fineRecords.map((fine) => [String(fine.student), fine]),
@@ -1545,7 +1537,7 @@ module.exports = {
   getEventAttendance,
   configureAttendanceFine,
   finalizeEventAttendanceFines,
-  computeAbsentDays,
+  computeMissedCheckpoints,
   parseAttendanceCode,
   getCreatedAttendanceCheckpoints,
   STUDENT_MEMBER_ROLES,

@@ -1397,7 +1397,7 @@ export default function SecretaryEvents({
                 )}
                 <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
                   <label className="block text-[10px] font-bold uppercase text-amber-800">
-                    Attendance fine per absent day
+                    Attendance fine per missed checkpoint
                   </label>
                   <div className="mt-2 flex gap-2">
                     <input
@@ -1432,14 +1432,14 @@ export default function SecretaryEvents({
                       className="w-40 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs"
                     />
                     <span className="self-center text-xs text-amber-800">
-                      per absent day
+                      per missed checkpoint
                     </span>
                   </div>
                   <p className="mt-2 text-[10px] text-amber-700">
-                    After the event, pending attendance records can be finalized
-                    into student fines. A student absent on multiple days is
-                    charged this amount per day missed (e.g. a 5-day event =
-                    5&nbsp;× the amount).
+                    Each day has 4 checkpoints (morning in, lunch out, afternoon
+                    in, afternoon out). After the event, a student is charged
+                    this amount for every checkpoint they missed, even if they
+                    attended other days or other checkpoints.
                   </p>
                   <button
                     type="button"
@@ -1716,11 +1716,12 @@ export default function SecretaryEvents({
                                   ).toLocaleString("en-PH", {
                                     minimumFractionDigits: 2,
                                   })}
-                                  {Number(record.fine.daysAbsent || 0) > 0
-                                    ? ` · ${record.fine.daysAbsent} ${
-                                        Number(record.fine.daysAbsent) === 1
-                                          ? "day"
-                                          : "days"
+                                  {Number(record.fine.missedCheckpoints || 0) > 0
+                                    ? ` · ${record.fine.missedCheckpoints} ${
+                                        Number(record.fine.missedCheckpoints) ===
+                                        1
+                                          ? "checkpoint"
+                                          : "checkpoints"
                                       }`
                                     : ""}
                                   {record.fine.status === "WAIVED"

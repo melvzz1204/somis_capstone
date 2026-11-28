@@ -611,9 +611,11 @@ const updateFee = async (req, res) => {
       targetMembers,
       targetMemberCount: targetMembers.length,
       expectedCollection: targetMembers.length * feeFields.amount,
-      // Editing re-submits the collection for adviser approval.
+      // Editing re-submits the collection for adviser approval. A full edit
+      // replaces any standalone due-date change request.
       approvalStatus: "pending_adviser",
       adviserReview: undefined,
+      pendingDueDateChange: undefined,
       status: feeFields.dueDate <= new Date() ? "archived" : "active",
     });
     await fee.save();
@@ -635,10 +637,10 @@ const updateFee = async (req, res) => {
 };
 
 /**
- * @desc    Update only the due date of a dues collection. The Organization
- *          President can adjust the deadline even after the adviser has
- *          approved the collection or students have started paying. Approval
- *          status and collection details are left untouched.
+ * @desc    Request a due-date change for a dues collection. The Organization
+ *          President can request a new deadline even after approval or after
+ *          students have paid, but the new date only takes effect once the
+ *          Faculty Adviser approves it.
  * @route   PATCH /api/fees/:id/due-date
  * @access  Private (Organization President)
  */
@@ -672,15 +674,40 @@ const updateFeeDueDate = async (req, res) => {
       });
     }
 
-    fee.dueDate = parsedDueDate;
-    // Keep the collection open while the new deadline is still in the future.
-    fee.status = parsedDueDate <= new Date() ? "archived" : "active";
+    const dateKey = (value) =>
+      value ? new Date(value).toISOString().slice(0, 10) : "";
+    if (dateKey(fee.dueDate) === dateKey(parsedDueDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "The due date is already set to that date.",
+      });
+    }
+    if (
+      fee.pendingDueDateChange &&
+      dateKey(fee.pendingDueDateChange.dueDate) === dateKey(parsedDueDate)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "That due date change is already awaiting adviser approval.",
+      });
+    }
+
+    // Hold the change for adviser review. The current dueDate and collection
+    // status stay as-is until the adviser approves the request.
+    fee.pendingDueDateChange = {
+      dueDate: parsedDueDate,
+      previousDueDate: fee.dueDate,
+      previousApprovalStatus: fee.approvalStatus,
+      requestedAt: new Date(),
+      requestedBy: req.user._id,
+    };
+    fee.approvalStatus = "pending_adviser";
     await fee.save();
     const [feeWithProgress] = await addCollectionProgress([fee]);
 
     return res.json({
       success: true,
-      message: "Due date updated successfully.",
+      message: "Due date change submitted for adviser approval.",
       data: feeWithProgress,
     });
   } catch (error) {
@@ -766,6 +793,66 @@ const deleteFee = async (req, res) => {
   });
 };
 
+// Applies an adviser decision to a fee. Due-date change requests are special:
+// approving applies the requested date, while rejecting keeps the original
+// approved collection and its original deadline intact.
+const applyFeeReviewDecision = (fee, decision, remarks, reviewedBy, now = new Date()) => {
+  const pendingChange = fee.pendingDueDateChange;
+  let message;
+  if (pendingChange) {
+    if (decision === "Approved") {
+      fee.dueDateExtendedFrom = pendingChange.previousDueDate || fee.dueDate;
+      fee.dueDate = pendingChange.dueDate;
+      fee.status = pendingChange.dueDate <= now ? "archived" : "active";
+      fee.approvalStatus = "approved";
+      message = "Requested due date approved and applied.";
+    } else {
+      fee.approvalStatus =
+        pendingChange.previousApprovalStatus === "approved"
+          ? "approved"
+          : "rejected";
+      message = "Due date change rejected. The original due date was kept.";
+    }
+    fee.pendingDueDateChange = undefined;
+  } else {
+    fee.approvalStatus = decision === "Approved" ? "approved" : "rejected";
+    message =
+      decision === "Approved"
+        ? "Dues collection approved and finalized."
+        : "Dues collection rejected by the faculty adviser.";
+  }
+  fee.adviserReview = {
+    decision,
+    remarks: String(remarks).trim(),
+    reviewedBy,
+    reviewedAt: now,
+  };
+  return message;
+};
+
+// Adds currently eligible students to a fee's target roster when an adviser
+// approves a deadline extension. Existing targets are kept so a student is
+// never silently removed by a transient profile/status change. `resolve` is
+// injectable for unit tests.
+const refreshFeeTargetRoster = async (fee, resolve = resolveTargetMembers) => {
+  const { targetMembers } = await resolve(fee.org, fee.targetYearLevel || "All");
+  const existing = Array.isArray(fee.targetMembers) ? fee.targetMembers : [];
+  const keyFor = (entry) =>
+    normalizeEmail(entry.email) || String(entry.student || entry.member || "");
+  const seen = new Set();
+  const merged = [];
+  // Fresh entries come first so their up-to-date student links win.
+  [...targetMembers, ...existing].forEach((entry) => {
+    const key = keyFor(entry);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    merged.push(entry);
+  });
+  fee.targetMembers = merged;
+  fee.targetMemberCount = merged.length;
+  return merged.length;
+};
+
 /**
  * @desc    Adviser approves or rejects a dues collection before it is finalized
  * @route   PATCH /api/fees/:id/review
@@ -822,23 +909,25 @@ const reviewFee = async (req, res) => {
       }
     }
 
-    fee.approvalStatus =
-      decision === "Approved" ? "approved" : "rejected";
-    fee.adviserReview = {
+    // An approved deadline extension re-opens the collection, so refresh the
+    // target roster to include students who joined since the fee was created.
+    // Otherwise they would never see the extended date or be able to pay.
+    const hasDueDateChange = Boolean(fee.pendingDueDateChange);
+    const message = applyFeeReviewDecision(
+      fee,
       decision,
-      remarks: String(remarks).trim(),
-      reviewedBy: req.user._id,
-      reviewedAt: new Date(),
-    };
+      remarks,
+      req.user._id,
+    );
+    if (hasDueDateChange && decision === "Approved") {
+      await refreshFeeTargetRoster(fee);
+    }
     await fee.save();
     const [feeWithProgress] = await addCollectionProgress([fee]);
 
     return res.json({
       success: true,
-      message:
-        decision === "Approved"
-          ? "Dues collection approved and finalized."
-          : "Dues collection rejected by the faculty adviser.",
+      message,
       data: feeWithProgress,
     });
   } catch (error) {
@@ -859,6 +948,9 @@ module.exports = {
   updateFee,
   updateFeeDueDate,
   reviewFee,
+  applyFeeReviewDecision,
+  refreshFeeTargetRoster,
+  resolveTargetMembers,
   archiveFee,
   restoreFee,
   deleteFee,

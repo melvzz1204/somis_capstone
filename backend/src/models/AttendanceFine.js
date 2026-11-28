@@ -26,10 +26,11 @@ const attendanceFineSchema = new mongoose.Schema(
       default: null,
     },
     amount: { type: Number, required: true, min: 0 },
-    // Rate charged per absent day and how many event days the student missed,
-    // so amount = rate × daysAbsent. Kept for transparency/audit.
+    // Rate charged per missed attendance checkpoint and how many checkpoints
+    // the student missed, so amount = rate × missedCheckpoints. Kept for
+    // transparency/audit.
     rate: { type: Number, min: 0, default: null },
-    daysAbsent: { type: Number, min: 0, default: 1 },
+    missedCheckpoints: { type: Number, min: 0, default: null },
     reason: {
       type: String,
       default: "Absent from organization event",

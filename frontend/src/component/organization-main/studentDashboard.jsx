@@ -590,6 +590,41 @@ export default function StudentDashboard({ user: propsUser }) {
     return () => window.clearInterval(timer);
   }, []);
 
+  // An adviser may extend a dues deadline while the student has this dashboard
+  // open. Refresh fees/payments quietly on focus and periodically so the new
+  // due date and the re-enabled Pay button appear without a manual reload.
+  useEffect(() => {
+    let mounted = true;
+    const refreshFees = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const cacheBust = { params: { _: Date.now() } };
+        const [feeResult, paymentResult] = await Promise.allSettled([
+          API.get("/fees", cacheBust),
+          API.get("/payments/mine", cacheBust),
+        ]);
+        if (!mounted) return;
+        if (feeResult.status === "fulfilled") {
+          setFees(feeResult.value.data || []);
+        }
+        if (paymentResult.status === "fulfilled") {
+          setPayments(paymentResult.value.data || []);
+        }
+      } catch {
+        // Keep the existing list if a background refresh fails.
+      }
+    };
+    window.addEventListener("focus", refreshFees);
+    document.addEventListener("visibilitychange", refreshFees);
+    const interval = window.setInterval(refreshFees, 30_000);
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", refreshFees);
+      document.removeEventListener("visibilitychange", refreshFees);
+      window.clearInterval(interval);
+    };
+  }, []);
+
   useEffect(() => {
     const request = window.setTimeout(async () => {
       setIsLoading(true);
@@ -1719,9 +1754,31 @@ export default function StudentDashboard({ user: propsUser }) {
                       "Organization"}{" "}
                     Fees
                   </h3>
-                  <span className="text-[11px] font-bold text-slate-500">
-                    {fees.length} active
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {fees.length} available
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cacheBust = { params: { _: Date.now() } };
+                        Promise.allSettled([
+                          API.get("/fees", cacheBust),
+                          API.get("/payments/mine", cacheBust),
+                        ]).then(([feeResult, paymentResult]) => {
+                          if (feeResult.status === "fulfilled") {
+                            setFees(feeResult.value.data || []);
+                          }
+                          if (paymentResult.status === "fulfilled") {
+                            setPayments(paymentResult.value.data || []);
+                          }
+                        });
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Refresh
+                    </button>
+                  </div>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Fees created by your organization secretary and applicable to
@@ -1831,9 +1888,19 @@ export default function StudentDashboard({ user: propsUser }) {
                               {fee.semester ? `(${fee.semester})` : ""}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between text-amber-700 font-bold">
+                          <div className="flex items-center justify-between gap-2 text-amber-700 font-bold">
                             <span>Due Date:</span>
-                            <span>{formatDate(fee.dueDate)}</span>
+                            <span className="flex items-center gap-1.5">
+                              {fee.dueDateExtendedFrom && (
+                                <span
+                                  title={`Extended from ${formatDate(fee.dueDateExtendedFrom)}`}
+                                  className="rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-800"
+                                >
+                                  Extended
+                                </span>
+                              )}
+                              <span>{formatDate(fee.dueDate)}</span>
+                            </span>
                           </div>
                         </div>
 
@@ -2542,6 +2609,109 @@ export default function StudentDashboard({ user: propsUser }) {
                   {selectedEvent.description}
                 </p>
               </div>
+              {(selectedEvent.lifecycle?.status === "Ended" ||
+                attendanceForEvent(selectedEvent._id)) &&
+                (() => {
+                  const record = attendanceForEvent(selectedEvent._id);
+                  const checkpoints =
+                    getCreatedAttendanceCheckpoints(selectedEvent);
+                  const attendedCount = getAttendanceScanCount(
+                    record,
+                    checkpoints,
+                  );
+                  const days = groupAttendanceCheckpointsByDay(checkpoints);
+                  const attendanceLabel =
+                    checkpoints.length === 0
+                      ? "No checkpoints"
+                      : attendedCount === checkpoints.length
+                        ? "Present"
+                        : attendedCount > 0
+                          ? "Partial"
+                          : "Absent";
+                  return (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-[#7A610D]">
+                          My attendance
+                        </p>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                            attendanceLabel === "Present"
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : attendanceLabel === "Absent"
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : "border-amber-200 bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {attendanceLabel}
+                        </span>
+                      </div>
+                      {checkpoints.length > 0 && (
+                        <p className="text-[11px] text-slate-500">
+                          {attendedCount} of {checkpoints.length} checkpoints
+                          present
+                        </p>
+                      )}
+                      {days.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">
+                          No attendance checkpoints were created for this event.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {days.map((day) => {
+                            const dailyRecord = record?.days?.find(
+                              (entry) => Number(entry.day) === day.day,
+                            );
+                            return (
+                              <div
+                                key={`attendance-day-${day.day}`}
+                                className="rounded-lg border border-slate-200 bg-white p-2.5"
+                              >
+                                <p className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                                  Day {day.day} • {formatDate(day.date)}
+                                </p>
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                  {day.checkpoints.map((checkpoint) => {
+                                    const scannedAt = dailyRecord
+                                      ? dailyRecord[checkpoint.field]
+                                      : day.day === 1
+                                        ? record?.[checkpoint.field]
+                                        : null;
+                                    return (
+                                      <div
+                                        key={checkpoint.key}
+                                        className={`rounded-md border px-2 py-1.5 ${
+                                          scannedAt
+                                            ? "border-emerald-200 bg-emerald-50"
+                                            : "border-rose-200 bg-rose-50"
+                                        }`}
+                                      >
+                                        <p className="text-[10px] font-bold text-slate-500">
+                                          {checkpoint.label}
+                                        </p>
+                                        <p
+                                          className={`mt-0.5 text-[11px] font-extrabold ${
+                                            scannedAt
+                                              ? "text-emerald-800"
+                                              : "text-rose-700"
+                                          }`}
+                                        >
+                                          {scannedAt
+                                            ? `Present • ${new Date(scannedAt).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" })}`
+                                            : "Absent"}
+                                        </p>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               <div className="flex justify-end border-t border-slate-100 pt-3">
                 <button
                   type="button"

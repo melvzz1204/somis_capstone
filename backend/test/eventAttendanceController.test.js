@@ -4,6 +4,8 @@ const {
   getCreatedAttendanceCheckpoints,
   getLifecycle,
   parseAttendanceCode,
+  computeMissedCheckpoints,
+  STUDENT_MEMBER_ROLES,
 } = require("../src/controllers/eventController");
 
 const validCode = (phase = "invalid") =>
@@ -75,6 +77,19 @@ test("created attendance checkpoints only include QR codes made by the secretary
   );
 });
 
+test("attendance endpoints also admit dual-member officers", () => {
+  assert.deepEqual([...STUDENT_MEMBER_ROLES].sort(), [
+    "org_admin",
+    "pio",
+    "secretary",
+    "student",
+    "treasurer",
+  ]);
+  assert.equal(STUDENT_MEMBER_ROLES.has("student"), true);
+  assert.equal(STUDENT_MEMBER_ROLES.has("adviser"), false);
+  assert.equal(STUDENT_MEMBER_ROLES.has("dean"), false);
+});
+
 test("getLifecycle reports upcoming, ongoing, ended, and cancelled events", () => {
   const now = Date.parse("2026-08-14T10:00:00.000Z");
   const baseEvent = {
@@ -112,4 +127,69 @@ test("getLifecycle reports upcoming, ongoing, ended, and cancelled events", () =
     lifecycleStatus: "Cancelled",
     countdownTo: null,
   });
+});
+
+const allPhases = (day) => ({
+  day,
+  morningInAt: new Date(),
+  lunchOutAt: new Date(),
+  afternoonInAt: new Date(),
+  afternoonOutAt: new Date(),
+});
+
+test("computeMissedCheckpoints counts every missed checkpoint across all days", () => {
+  // 5 days × 4 checkpoints, no check-ins at all.
+  assert.equal(computeMissedCheckpoints({ days: [] }, 5), 20);
+
+  // One checkpoint on day 1 only — the other 19 are still fined.
+  assert.equal(
+    computeMissedCheckpoints(
+      { days: [{ day: 1, presentAt: new Date(), morningInAt: new Date() }] },
+      5,
+    ),
+    19,
+  );
+
+  // Full attendance every day.
+  assert.equal(
+    computeMissedCheckpoints({ days: [1, 2, 3, 4, 5].map(allPhases) }, 5),
+    0,
+  );
+});
+
+test("computeMissedCheckpoints counts each checkpoint separately in the same day", () => {
+  // Two of four checkpoints made on day 2 of a 3-day event → 10 missed.
+  assert.equal(
+    computeMissedCheckpoints(
+      {
+        days: [
+          {
+            day: 2,
+            morningInAt: new Date(),
+            afternoonOutAt: new Date(),
+          },
+        ],
+      },
+      3,
+    ),
+    10,
+  );
+});
+
+test("computeMissedCheckpoints does not treat presentAt as a checkpoint", () => {
+  assert.equal(
+    computeMissedCheckpoints({ days: [{ day: 1, presentAt: new Date() }] }, 1),
+    4,
+  );
+});
+
+test("computeMissedCheckpoints handles legacy single-day top-level records", () => {
+  assert.equal(
+    computeMissedCheckpoints(
+      { status: "Present", presentAt: new Date(), morningInAt: new Date() },
+      1,
+    ),
+    3,
+  );
+  assert.equal(computeMissedCheckpoints({ status: "Pending" }, 1), 4);
 });

@@ -36,6 +36,7 @@ import NavCountBadge from "../navCountBadge";
 import StudentPaymentTracker from "./StudentPaymentTracker";
 import DigitalClearance from "./DigitalClearance";
 import MeetingList from "./meetingList";
+import MemberAvatar from "./memberAvatar";
 import { getClearanceSummary } from "../../util/clearanceStatus";
 import {
   CONTACT_NUMBER_ERROR,
@@ -318,6 +319,7 @@ function AccountPanel({
   error,
   isSaving,
   onSave,
+  academicLocked = false,
 }) {
   return (
     <form
@@ -419,7 +421,64 @@ function AccountPanel({
             Numbers only, exactly 11 digits.
           </span>
         </label>
+        <label className="text-sm font-bold text-slate-700 sm:col-span-2">
+          Program / Course
+          <input
+            value={form.program || ""}
+            onChange={(e) => setForm({ ...form, program: e.target.value })}
+            placeholder="e.g. BS Information Technology"
+            disabled={academicLocked}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+            required
+          />
+        </label>
+        <label className="text-sm font-bold text-slate-700">
+          Year Level
+          <select
+            value={form.yearLevel || ""}
+            onChange={(e) => setForm({ ...form, yearLevel: e.target.value })}
+            disabled={academicLocked}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+            required
+          >
+            <option value="" disabled>
+              Select year level
+            </option>
+            <option value="1st Year">1st Year</option>
+            <option value="2nd Year">2nd Year</option>
+            <option value="3rd Year">3rd Year</option>
+            <option value="4th Year">4th Year</option>
+            <option value="5th Year+">5th Year+</option>
+          </select>
+        </label>
+        <label className="text-sm font-bold text-slate-700">
+          Section
+          <input
+            value={form.section || ""}
+            onChange={(e) => setForm({ ...form, section: e.target.value })}
+            placeholder="e.g. BSIT - 3 A"
+            maxLength={50}
+            disabled={academicLocked}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+            required
+          />
+        </label>
       </div>
+      {academicLocked ? (
+        <p className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Naka-lock ang iyong section, year level, at program dahil may
+            attendance o bayad ka na sa dues. Hilingin sa iyong organization
+            officer na i-unlock ang mga ito bago mag-edit.
+          </span>
+        </p>
+      ) : (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+          Your section, year level, and program are shared with your
+          organization's roster and used for dues targeting. Keep them accurate.
+        </p>
+      )}
       {error && (
         <p className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">
           {error}
@@ -451,6 +510,9 @@ export default function StudentDashboard({ user: propsUser }) {
     name: currentUser?.name || "",
     email: currentUser?.email || "",
     contactNumber: "",
+    program: "",
+    section: "",
+    yearLevel: "",
   });
   const [accountAvatar, setAccountAvatar] = useState(
     currentUser?.avatar || null,
@@ -528,6 +590,41 @@ export default function StudentDashboard({ user: propsUser }) {
     return () => window.clearInterval(timer);
   }, []);
 
+  // An adviser may extend a dues deadline while the student has this dashboard
+  // open. Refresh fees/payments quietly on focus and periodically so the new
+  // due date and the re-enabled Pay button appear without a manual reload.
+  useEffect(() => {
+    let mounted = true;
+    const refreshFees = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const cacheBust = { params: { _: Date.now() } };
+        const [feeResult, paymentResult] = await Promise.allSettled([
+          API.get("/fees", cacheBust),
+          API.get("/payments/mine", cacheBust),
+        ]);
+        if (!mounted) return;
+        if (feeResult.status === "fulfilled") {
+          setFees(feeResult.value.data || []);
+        }
+        if (paymentResult.status === "fulfilled") {
+          setPayments(paymentResult.value.data || []);
+        }
+      } catch {
+        // Keep the existing list if a background refresh fails.
+      }
+    };
+    window.addEventListener("focus", refreshFees);
+    document.addEventListener("visibilitychange", refreshFees);
+    const interval = window.setInterval(refreshFees, 30_000);
+    return () => {
+      mounted = false;
+      window.removeEventListener("focus", refreshFees);
+      document.removeEventListener("visibilitychange", refreshFees);
+      window.clearInterval(interval);
+    };
+  }, []);
+
   useEffect(() => {
     const request = window.setTimeout(async () => {
       setIsLoading(true);
@@ -554,6 +651,9 @@ export default function StudentDashboard({ user: propsUser }) {
           name: data.user?.name || currentUser?.name || "",
           email: data.user?.email || currentUser?.email || "",
           contactNumber: data.studentProfile?.contactNumber || "",
+          program: data.studentProfile?.program || "",
+          section: data.studentProfile?.section || "",
+          yearLevel: data.studentProfile?.yearLevel || "",
         });
         setAccountAvatar(data.user?.avatar || currentUser?.avatar || null);
         if (data.user) {
@@ -1590,26 +1690,24 @@ export default function StudentDashboard({ user: propsUser }) {
                                 <div className="absolute left-1/2 top-0 h-5 w-px -translate-x-1/2 bg-[#D4AF37]" />
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                                   {otherOfficers.map((officer) => {
-                                    const avatarUrl = getAvatarSrc(
-                                      officer.avatar,
-                                    );
                                     return (
                                       <article
                                         key={officer._id}
                                         className="relative flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 shadow-sm"
                                       >
                                         <div className="absolute -top-5 left-1/2 h-5 w-px -translate-x-1/2 bg-[#D4AF37]" />
-                                        {avatarUrl ? (
-                                          <img
-                                            src={avatarUrl}
-                                            alt={officer.name || "Officer"}
-                                            className="h-15 w-15 shrink-0 rounded-full border-2 border-[#D4AF37]/60 object-cover object-top shadow-sm"
-                                          />
-                                        ) : (
+                                        <MemberAvatar
+                                          memberId={officer._id}
+                                          hasAvatar={officer.hasAvatar}
+                                          version={officer.avatarVersion}
+                                          alt={officer.name || "Officer"}
+                                          imgClassName="h-15 w-15 shrink-0 rounded-full border-2 border-[#D4AF37]/60 object-cover object-top shadow-sm"
+                                          wrapperClassName="shrink-0"
+                                        >
                                           <div className="grid h-15 w-15 shrink-0 place-items-center rounded-full border-2 border-[#D4AF37]/60 bg-[#4A0E17]/10 text-xs font-extrabold uppercase text-[#4A0E17]">
                                             {officer.name?.charAt(0) || "?"}
                                           </div>
-                                        )}
+                                        </MemberAvatar>
                                         <div className="min-w-0">
                                           <p className="truncate text-[10px] font-black uppercase tracking-wide text-[#7A610D]">
                                             {officer.role || "Officer"}
@@ -1656,9 +1754,31 @@ export default function StudentDashboard({ user: propsUser }) {
                       "Organization"}{" "}
                     Fees
                   </h3>
-                  <span className="text-[11px] font-bold text-slate-500">
-                    {fees.length} active
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {fees.length} available
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cacheBust = { params: { _: Date.now() } };
+                        Promise.allSettled([
+                          API.get("/fees", cacheBust),
+                          API.get("/payments/mine", cacheBust),
+                        ]).then(([feeResult, paymentResult]) => {
+                          if (feeResult.status === "fulfilled") {
+                            setFees(feeResult.value.data || []);
+                          }
+                          if (paymentResult.status === "fulfilled") {
+                            setPayments(paymentResult.value.data || []);
+                          }
+                        });
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Refresh
+                    </button>
+                  </div>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Fees created by your organization secretary and applicable to
@@ -1768,9 +1888,19 @@ export default function StudentDashboard({ user: propsUser }) {
                               {fee.semester ? `(${fee.semester})` : ""}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between text-amber-700 font-bold">
+                          <div className="flex items-center justify-between gap-2 text-amber-700 font-bold">
                             <span>Due Date:</span>
-                            <span>{formatDate(fee.dueDate)}</span>
+                            <span className="flex items-center gap-1.5">
+                              {fee.dueDateExtendedFrom && (
+                                <span
+                                  title={`Extended from ${formatDate(fee.dueDateExtendedFrom)}`}
+                                  className="rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-800"
+                                >
+                                  Extended
+                                </span>
+                              )}
+                              <span>{formatDate(fee.dueDate)}</span>
+                            </span>
                           </div>
                         </div>
 
@@ -2109,7 +2239,9 @@ export default function StudentDashboard({ user: propsUser }) {
                         )}
                       </div>
                       <div className="flex shrink-0 gap-2">
-                        {evt.lifecycle.status === "Upcoming" &&
+                        {["Upcoming", "Ongoing"].includes(
+                          evt.lifecycle.status,
+                        ) &&
                           !attendanceForEvent(evt._id) && (
                             <button
                               type="button"
@@ -2175,6 +2307,7 @@ export default function StudentDashboard({ user: propsUser }) {
               message={accountMessage}
               error={accountError}
               isSaving={isSavingAccount}
+              academicLocked={Boolean(studentProfile?.academicEditLocked)}
               onSave={async (event) => {
                 event.preventDefault();
                 if (
@@ -2201,6 +2334,9 @@ export default function StudentDashboard({ user: propsUser }) {
                   localStorage.setItem("user", JSON.stringify(updated));
                   setAccountAvatar(updated.avatar || null);
                   setAccountFile(null);
+                  if (result.studentProfile) {
+                    setStudentProfile(result.studentProfile);
+                  }
                   setAccountMessage(
                     result.message || "Account updated successfully.",
                   );
@@ -2473,6 +2609,109 @@ export default function StudentDashboard({ user: propsUser }) {
                   {selectedEvent.description}
                 </p>
               </div>
+              {(selectedEvent.lifecycle?.status === "Ended" ||
+                attendanceForEvent(selectedEvent._id)) &&
+                (() => {
+                  const record = attendanceForEvent(selectedEvent._id);
+                  const checkpoints =
+                    getCreatedAttendanceCheckpoints(selectedEvent);
+                  const attendedCount = getAttendanceScanCount(
+                    record,
+                    checkpoints,
+                  );
+                  const days = groupAttendanceCheckpointsByDay(checkpoints);
+                  const attendanceLabel =
+                    checkpoints.length === 0
+                      ? "No checkpoints"
+                      : attendedCount === checkpoints.length
+                        ? "Present"
+                        : attendedCount > 0
+                          ? "Partial"
+                          : "Absent";
+                  return (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-[#7A610D]">
+                          My attendance
+                        </p>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                            attendanceLabel === "Present"
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : attendanceLabel === "Absent"
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : "border-amber-200 bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {attendanceLabel}
+                        </span>
+                      </div>
+                      {checkpoints.length > 0 && (
+                        <p className="text-[11px] text-slate-500">
+                          {attendedCount} of {checkpoints.length} checkpoints
+                          present
+                        </p>
+                      )}
+                      {days.length === 0 ? (
+                        <p className="text-[11px] text-slate-400">
+                          No attendance checkpoints were created for this event.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {days.map((day) => {
+                            const dailyRecord = record?.days?.find(
+                              (entry) => Number(entry.day) === day.day,
+                            );
+                            return (
+                              <div
+                                key={`attendance-day-${day.day}`}
+                                className="rounded-lg border border-slate-200 bg-white p-2.5"
+                              >
+                                <p className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                                  Day {day.day} • {formatDate(day.date)}
+                                </p>
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                  {day.checkpoints.map((checkpoint) => {
+                                    const scannedAt = dailyRecord
+                                      ? dailyRecord[checkpoint.field]
+                                      : day.day === 1
+                                        ? record?.[checkpoint.field]
+                                        : null;
+                                    return (
+                                      <div
+                                        key={checkpoint.key}
+                                        className={`rounded-md border px-2 py-1.5 ${
+                                          scannedAt
+                                            ? "border-emerald-200 bg-emerald-50"
+                                            : "border-rose-200 bg-rose-50"
+                                        }`}
+                                      >
+                                        <p className="text-[10px] font-bold text-slate-500">
+                                          {checkpoint.label}
+                                        </p>
+                                        <p
+                                          className={`mt-0.5 text-[11px] font-extrabold ${
+                                            scannedAt
+                                              ? "text-emerald-800"
+                                              : "text-rose-700"
+                                          }`}
+                                        >
+                                          {scannedAt
+                                            ? `Present • ${new Date(scannedAt).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" })}`
+                                            : "Absent"}
+                                        </p>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               <div className="flex justify-end border-t border-slate-100 pt-3">
                 <button
                   type="button"

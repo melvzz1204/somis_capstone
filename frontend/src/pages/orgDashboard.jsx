@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
 import { useToast } from "../util/toastContext";
@@ -36,6 +36,24 @@ const formatDueDate = (dateString) => {
     day: "numeric",
     year: "numeric",
   });
+};
+
+// Fee status is stored as active/archived/closed. "archived" here means the
+// due date has passed, not that the president manually hid the collection, so
+// label it "Past due" to avoid confusion with the Archived tab.
+const feeStatusLabel = (status) => {
+  if (status === "archived") return "Past due";
+  if (status === "active") return "Active";
+  if (status === "closed") return "Closed";
+  return status || "Active";
+};
+
+const feeStatusClass = (status) => {
+  if (status === "archived")
+    return "border-amber-200 bg-amber-50 text-amber-800";
+  if (status === "closed")
+    return "border-slate-300 bg-slate-100 text-slate-700";
+  return "border-slate-200 bg-slate-50 text-slate-600";
 };
 
 // --- SVG ICON COMPONENTS ---
@@ -245,6 +263,16 @@ export default function OrgDashboard() {
     treasurer: "",
   });
   const [openOfficerSearch, setOpenOfficerSearch] = useState(null);
+  // Guards async lookups: only the newest pick may fill the form, so a
+  // slow response for a replaced member cannot write into the inputs.
+  const rosterPickSessionRef = useRef(0);
+  // Post-pick account notice per officer slot: shown only when the picked
+  // account cannot be assigned (any other active account). A promotable
+  // active student is processed silently.
+  const [officerAccountNote, setOfficerAccountNote] = useState({
+    president: null,
+    treasurer: null,
+  });
 
   // Alphanumeric-only lowercase for tolerant program comparison
   // ("BSIS" matches "BS Information Systems" via acronym, "B.S.I.T"
@@ -268,13 +296,55 @@ export default function OrgDashboard() {
     );
   };
 
-  const filterRosterOptions = (query) => {
+  // Tolerant section comparison: "BSIT 3B", "3B", "3-B", and "3–B" all mean
+  // the same section. Alphanumeric-only lowercase, then strip a leading
+  // program prefix ("bsit3b" vs "3b") using the selected program.
+  const sectionCore = (value, programName = "") => {
+    let text = String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+    const keys = [normProgram(programName), programAcronym(programName)]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    for (const key of keys) {
+      if (text.startsWith(key) && text.length > key.length) {
+        text = text.slice(key.length);
+        break;
+      }
+    }
+    return text;
+  };
+
+  const filterRosterOptions = (query, prefix = "") => {
     const q = String(query || "").trim().toLowerCase();
     const program = String(classForm.program || "").trim();
     const textMatches = (member) =>
       [member.name, member.email, member.idNumber, member.section].some(
         (value) => String(value || "").toLowerCase().includes(q),
       );
+    // Classmates only: once one officer is picked, the other picker locks
+    // to that officer's section (mirrors the backend same-section rule).
+    const otherSection = String(
+      prefix === "president"
+        ? classForm.treasurerSection
+        : prefix === "treasurer"
+          ? classForm.presidentSection
+          : "",
+    ).trim();
+    if (otherSection) {
+      const target = sectionCore(otherSection, program);
+      const classmates = rosterOptions.filter(
+        (member) =>
+          textMatches(member) &&
+          Boolean(member.section) &&
+          sectionCore(member.section, member.program || program) === target,
+      );
+      return {
+        results: classmates.slice(0, 8),
+        programFallback: false,
+        sectionLocked: otherSection,
+      };
+    }
     if (!program) {
       const list = q ? rosterOptions.filter(textMatches) : rosterOptions;
       return { results: list.slice(0, 8), programFallback: false };
@@ -294,6 +364,7 @@ export default function OrgDashboard() {
   const openClassModal = async () => {
     resetClassForm();
     setOfficerSearch({ president: "", treasurer: "" });
+    setOfficerAccountNote({ president: null, treasurer: null });
     setOpenOfficerSearch(null);
     setIsClassModalOpen(true);
     setIsLoadingRosterOptions(true);
@@ -338,15 +409,57 @@ export default function OrgDashboard() {
       (member) => String(member._id) === String(memberId),
     );
     if (!picked) return;
+    // Invalidate any lookup still in flight for an earlier pick.
+    const pickSession = ++rosterPickSessionRef.current;
     const normalizeYearOption = (value) => {
       const text = String(value || "").trim();
       if (!text) return "";
       if (/^5th/i.test(text)) return "5th Year";
+      // Accept bare numbers / ordinal-only values ("2", "3rd").
+      const ordinal = text.match(/^([1-5])(?:st|nd|rd|th)?$/i);
+      if (ordinal) return YEAR_OPTIONS[Number(ordinal[1]) - 1] || "";
       return (
         YEAR_OPTIONS.find(
           (option) => option.toLowerCase() === text.toLowerCase(),
         ) || ""
       );
+    };
+    // Legacy roster rows only store the formatted display name
+    // ("Surname, First M." or "Surname, First M., Jr"), so parse it when
+    // the structured surname / first name fields are absent — otherwise
+    // those inputs stay blank after picking.
+    const parseMemberName = (value) => {
+      const text = String(value || "").replace(/\s+/g, " ").trim();
+      const relevant = (part) => part && /[A-Za-z0-9]/.test(part);
+      const parts = text
+        .split(",")
+        .map((part) => part.trim())
+        .filter(relevant);
+      const initialsOf = (token) => {
+        const initials = token.replace(/\./g, "");
+        return initials ? `${initials.charAt(0).toUpperCase()}.` : "";
+      };
+      if (parts.length >= 2) {
+        // "Surname, First M." with an optional suffix after a second comma.
+        const given = parts[1].split(" ").filter(relevant);
+        const mi = given.find((part) => /^[A-Za-z]\.?$/.test(part)) || "";
+        return {
+          surname: parts[0],
+          firstName: given.filter((part) => part !== mi).join(" "),
+          middleInitial: mi ? initialsOf(mi) : "",
+          suffix: parts.slice(2).join(", "),
+        };
+      }
+      // No comma ("First M. Last"): last token is the surname.
+      const given = text.split(" ").filter(relevant);
+      const mi = given.find((part) => /^[A-Za-z]\.?$/.test(part)) || "";
+      const remainder = given.filter((part) => part !== mi);
+      return {
+        surname: remainder.pop() || "",
+        firstName: remainder.join(" "),
+        middleInitial: mi ? initialsOf(mi) : "",
+        suffix: "",
+      };
     };
     const toDateInput = (value) => {
       if (!value) return "";
@@ -358,12 +471,14 @@ export default function OrgDashboard() {
         : date.toISOString().split("T")[0];
     };
     const displayName = picked.name || picked.email || "";
+    const fallbackName = parseMemberName(picked.name);
     setClassForm((current) => ({
       ...current,
-      [`${prefix}Surname`]: picked.surname || "",
-      [`${prefix}FirstName`]: picked.firstName || "",
-      [`${prefix}MiddleInitial`]: picked.middleInitial || "",
-      [`${prefix}Suffix`]: picked.suffix || "",
+      [`${prefix}Surname`]: picked.surname || fallbackName.surname || "",
+      [`${prefix}FirstName`]: picked.firstName || fallbackName.firstName || "",
+      [`${prefix}MiddleInitial`]:
+        picked.middleInitial || fallbackName.middleInitial || "",
+      [`${prefix}Suffix`]: picked.suffix || fallbackName.suffix || "",
       [`${prefix}Email`]: picked.email || "",
       [`${prefix}IdNumber`]: picked.idNumber || "",
       [`${prefix}YearLevel`]: normalizeYearOption(picked.year),
@@ -372,6 +487,7 @@ export default function OrgDashboard() {
     }));
     setOfficerSearch((current) => ({ ...current, [prefix]: displayName }));
     setOpenOfficerSearch(null);
+    setOfficerAccountNote((current) => ({ ...current, [prefix]: null }));
     // The contact number lives on the student profile, not the roster row —
     // fetch it so every input is filled. Roster values stay as fallback.
     const email = String(picked.email || "").trim();
@@ -382,8 +498,50 @@ export default function OrgDashboard() {
       });
       const data = response?.data;
       if (!data) return;
+      // A newer pick invalidates this response (the member was replaced
+      // while the lookup was in flight) — never write stale data.
+      if (rosterPickSessionRef.current !== pickSession) return;
+      // Flag early only when the picked account cannot be assigned (any
+      // other active account besides an own active student, which is
+      // promoted silently). The backend enforces the same rule on submit.
+      const parentOrgId = String(
+        user?.organization?._id || user?.organization || "",
+      );
+      const lookupOrgId = String(
+        data.organization?._id || data.organization || "",
+      );
+      const pickedLabel =
+        displayName || data.email || (prefix === "president" ? "President" : "Treasurer");
+      const titleLabel = prefix === "president" ? "President" : "Treasurer";
+      if (data.accountStatus === "Active") {
+        const isOwnStudent =
+          data.accountRole === "student" &&
+          lookupOrgId &&
+          parentOrgId &&
+          lookupOrgId === parentOrgId;
+        if (!isOwnStudent) {
+          setOfficerAccountNote((current) => ({
+            ...current,
+            [prefix]: {
+              text: `${pickedLabel} already has an active ${data.accountRole || "officer"} account and cannot be assigned as Class ${titleLabel}. Pick someone else.`,
+            },
+          }));
+        }
+      }
       setClassForm((current) => ({
         ...current,
+        // Roster rows for self-registered students only store the formatted
+        // full name (no surname / first name / M.I. parts), so fall back to
+        // the linked student profile. Without this the name fields stay blank
+        // even though the search row shows the member.
+        [`${prefix}Surname`]:
+          current[`${prefix}Surname`] || data.lastName || "",
+        [`${prefix}FirstName`]:
+          current[`${prefix}FirstName`] || data.firstName || "",
+        [`${prefix}MiddleInitial`]:
+          current[`${prefix}MiddleInitial`] || data.middleInitial || "",
+        [`${prefix}Suffix`]:
+          current[`${prefix}Suffix`] || data.suffix || "",
         [`${prefix}ContactNumber`]:
           data.contactNumber || current[`${prefix}ContactNumber`],
         [`${prefix}IdNumber`]:
@@ -403,7 +561,10 @@ export default function OrgDashboard() {
 
   const renderOfficerSearch = (prefix, title) => {
     const query = officerSearch[prefix] || "";
-    const { results, programFallback } = filterRosterOptions(query);
+    const { results, programFallback, sectionLocked } = filterRosterOptions(
+      query,
+      prefix,
+    );
     const isOpen = openOfficerSearch === prefix;
     const programFilter = String(classForm.program || "").trim();
     return (
@@ -414,9 +575,11 @@ export default function OrgDashboard() {
           placeholder={
             isLoadingRosterOptions
               ? "Loading organization roster..."
-              : programFilter
-                ? `Search ${programFilter} members for ${title}...`
-                : `Search registered members for ${title}...`
+              : sectionLocked
+                ? `Search ${sectionLocked} classmates for ${title}...`
+                : programFilter
+                  ? `Search ${programFilter} members for ${title}...`
+                  : `Search registered members for ${title}...`
           }
           disabled={isLoadingRosterOptions}
           value={query}
@@ -433,6 +596,11 @@ export default function OrgDashboard() {
         />
         {isOpen && !isLoadingRosterOptions && (
           <div className="absolute z-20 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+            {sectionLocked && (
+              <p className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
+                Showing {sectionLocked} classmates only
+              </p>
+            )}
             {programFallback && (
               <p className="border-b border-amber-100 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
                 No exact {programFilter} match in the roster — showing all
@@ -441,11 +609,13 @@ export default function OrgDashboard() {
             )}
             {results.length === 0 ? (
               <p className="px-3 py-2.5 text-[11px] text-slate-400">
-                {query.trim()
-                  ? `No matching members${programFilter ? ` in ${programFilter}` : ""}. Fill the fields manually below.`
-                  : programFilter
-                    ? `No ${programFilter} members in the roster. Fill the fields manually below.`
-                    : "No roster members available. Fill the fields manually below."}
+                {sectionLocked
+                  ? `No ${sectionLocked} classmates${query.trim() ? " matching this search" : " in the roster"}. Fill the fields manually below.`
+                  : query.trim()
+                    ? `No matching members${programFilter ? ` in ${programFilter}` : ""}. Fill the fields manually below.`
+                    : programFilter
+                      ? `No ${programFilter} members in the roster. Fill the fields manually below.`
+                      : "No roster members available. Fill the fields manually below."}
               </p>
             ) : (
               results.map((member) => (
@@ -475,6 +645,15 @@ export default function OrgDashboard() {
       </div>
     );
   };
+  const renderOfficerAccountNote = (prefix) => {
+    const note = officerAccountNote[prefix];
+    if (!note) return null;
+    return (
+      <p className="sm:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-700">
+        {note.text}
+      </p>
+    );
+  };
   const [classSetupLinks, setClassSetupLinks] = useState(null);
   // Classes registered under this organization (parent orgs only).
   const [classes, setClasses] = useState([]);
@@ -487,6 +666,10 @@ export default function OrgDashboard() {
   const [editingFee, setEditingFee] = useState(null);
   const [feeView, setFeeView] = useState("active");
   const [expandedFeeIds, setExpandedFeeIds] = useState({});
+  // Pres. can adjust a dues collection deadline after approval. Track the fee
+  // whose due date is being edited and its draft value.
+  const [dueDateDraft, setDueDateDraft] = useState({});
+  const [savingDueDateId, setSavingDueDateId] = useState(null);
 
   const toggleFeeDetails = (feeId) =>
     setExpandedFeeIds((current) => ({
@@ -494,12 +677,16 @@ export default function OrgDashboard() {
       [feeId]: !current[feeId],
     }));
 
-  const loadFeeDrives = useCallback(async () => {
-    setIsLoadingFees(true);
+  const loadFeeDrives = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingFees(true);
     setFeeNotice("");
     try {
       const response = await API.get("/fees", {
-        params: { includeArchived: "true" },
+        params: {
+          includeArchived: "true",
+          // Bust any cached GET response on background refreshes.
+          ...(silent ? { _: Date.now() } : {}),
+        },
       });
       const data = response.data || response;
       setFeeDrives(Array.isArray(data) ? data : []);
@@ -507,7 +694,7 @@ export default function OrgDashboard() {
       setFeeDrives([]);
       setFeeNotice(err.message || "Unable to load dues collections.");
     } finally {
-      setIsLoadingFees(false);
+      if (!silent) setIsLoadingFees(false);
     }
   }, []);
 
@@ -565,6 +752,42 @@ export default function OrgDashboard() {
       showToast("Archived collection permanently deleted.", "success");
     } catch (err) {
       showToast(err.message || "Failed to delete archived collection.", "error");
+    }
+  };
+
+  const closeDueDateEditor = (feeId) =>
+    setDueDateDraft((current) => {
+      const next = { ...current };
+      delete next[feeId];
+      return next;
+    });
+
+  const handleSaveDueDate = async (fee) => {
+    const draft = dueDateDraft[fee._id];
+    if (!draft) {
+      showToast("Select a due date first.", "error");
+      return;
+    }
+    setSavingDueDateId(fee._id);
+    try {
+      const response = await API.patch(`/fees/${fee._id}/due-date`, {
+        dueDate: draft,
+      });
+      const updated = response.data?.data || response.data || response;
+      setFeeDrives((current) =>
+        current.map((item) =>
+          item._id === fee._id ? { ...item, ...updated } : item,
+        ),
+      );
+      closeDueDateEditor(fee._id);
+      showToast(
+        response.message || "Due date change submitted for adviser approval.",
+        "success",
+      );
+    } catch (err) {
+      showToast(err.message || "Failed to update due date.", "error");
+    } finally {
+      setSavingDueDateId(null);
     }
   };
 
@@ -691,6 +914,30 @@ export default function OrgDashboard() {
     user?.role,
   ]);
 
+  // The adviser can approve a due-date extension while the president has this
+  // dashboard open in another tab. Refresh the fee list when the tab becomes
+  // visible again so the approved deadline is reflected without a full reload.
+  useEffect(() => {
+    if (!user) return undefined;
+    const refreshFees = () => {
+      if (document.visibilityState === "visible") loadFeeDrives(true);
+    };
+    window.addEventListener("focus", refreshFees);
+    document.addEventListener("visibilitychange", refreshFees);
+    return () => {
+      window.removeEventListener("focus", refreshFees);
+      document.removeEventListener("visibilitychange", refreshFees);
+    };
+  }, [loadFeeDrives, user]);
+
+  // While the president is on the dues tab, poll quietly so an adviser
+  // decision made in a different browser/session still shows up.
+  useEffect(() => {
+    if (!user || activeTab !== "dues") return undefined;
+    const interval = window.setInterval(() => loadFeeDrives(true), 15_000);
+    return () => window.clearInterval(interval);
+  }, [loadFeeDrives, user, activeTab]);
+
   // Load classes registered under this organization once the profile resolves.
   useEffect(() => {
     const orgRef = user?.organization;
@@ -775,19 +1022,37 @@ export default function OrgDashboard() {
   const handleClassInput = (event) => {
     const { name, value } = event.target;
     setClassForm((current) => ({ ...current, [name]: value }));
+    // A manually edited email invalidates the post-pick account notice.
+    if (name === "presidentEmail" || name === "treasurerEmail") {
+      const slot = name === "presidentEmail" ? "president" : "treasurer";
+      setOfficerAccountNote((current) => ({ ...current, [slot]: null }));
+    }
   };
 
   const handleClassSubmit = async (event) => {
     event.preventDefault();
+    // Stop early when a picked officer is known to hold an account that
+    // cannot be assigned (the backend enforces the same rule on submit).
+    const blockingNote = ["president", "treasurer"].find(
+      (slot) => officerAccountNote[slot],
+    );
+    if (blockingNote) {
+      showToast(officerAccountNote[blockingNote].text, "error", 15000);
+      return;
+    }
     const presidentSection = String(classForm.presidentSection || "").trim();
     const treasurerSection = String(classForm.treasurerSection || "").trim();
+    const presidentCore = sectionCore(presidentSection, classForm.program);
+    const treasurerCore = sectionCore(treasurerSection, classForm.program);
     if (
       presidentSection &&
       treasurerSection &&
-      presidentSection.toLowerCase() !== treasurerSection.toLowerCase()
+      presidentCore &&
+      treasurerCore &&
+      presidentCore !== treasurerCore
     ) {
       showToast(
-        "President and treasurer must be from the same section.",
+        `President and treasurer must be from the same section ("${presidentSection}" vs "${treasurerSection}").`,
         "error",
         15000,
       );
@@ -1104,7 +1369,7 @@ export default function OrgDashboard() {
                 </p>
               </div>
             </div>
-            <span className="shrink-0 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
+            <span className="hidden sm:inline-flex shrink-0 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
               {formatAcademicPeriod(activePeriod)}
             </span>
           </div>
@@ -1374,7 +1639,11 @@ export default function OrgDashboard() {
           {/* TAB CONTENT: ORGANIZATION MEMBERS */}
           {activeTab === "members" && (
             <div className="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs">
-              <div className="mb-5 flex flex-wrap gap-2">
+              <div
+                className="mb-5 flex flex-wrap gap-2"
+                role="tablist"
+                aria-label="Organization roster views"
+              >
                 {[
                   { id: "officers", label: "Organization Officers" },
                   { id: "members", label: "Regular Members" },
@@ -1382,6 +1651,8 @@ export default function OrgDashboard() {
                   <button
                     key={tab.id}
                     type="button"
+                    role="tab"
+                    aria-selected={rosterView === tab.id}
                     onClick={() => setRosterView(tab.id)}
                     className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       rosterView === tab.id
@@ -1439,22 +1710,31 @@ export default function OrgDashboard() {
                       Adviser approval before it is finalized for students.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        !window.confirm(
-                          "Once this collection is created and a student or member has paid, it cannot be edited. Do you want to continue?",
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => loadFeeDrives(true)}
+                      className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            "Once this collection is created and a student or member has paid, it cannot be edited. Do you want to continue?",
+                          )
                         )
-                      )
-                        return;
-                      setEditingFee(null);
-                      setIsFeeModalOpen(true);
-                    }}
-                    className="shrink-0 rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#601520]"
-                  >
-                    Create Dues Collection
-                  </button>
+                          return;
+                        setEditingFee(null);
+                        setIsFeeModalOpen(true);
+                      }}
+                      className="rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#601520]"
+                    >
+                      Create Dues Collection
+                    </button>
+                  </div>
                 </div>
                 {feeNotice && (
                   <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
@@ -1516,6 +1796,12 @@ export default function OrgDashboard() {
                     // Unique per rendered card so one toggle can never open
                     // another card, even if an id is missing.
                     const cardFeeId = fee._id || `dues-${idx}`;
+                    // An approved fee takes precedence over a stale pending
+                    // request left in client state by an older approval flow.
+                    const pendingChange =
+                      fee.approvalStatus === "approved"
+                        ? null
+                        : fee.pendingDueDateChange;
                     return (
                     <div
                       key={cardFeeId}
@@ -1532,8 +1818,12 @@ export default function OrgDashboard() {
                               minimumFractionDigits: 2,
                             })}
                           </span>
-                          <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-600">
-                            {fee.status === "active" ? "Active" : fee.status}
+                          <span
+                            className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${feeStatusClass(
+                              fee.status,
+                            )}`}
+                          >
+                            {feeStatusLabel(fee.status)}
                           </span>
                           <span
                             className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
@@ -1546,9 +1836,11 @@ export default function OrgDashboard() {
                           >
                             {fee.approvalStatus === "approved"
                               ? "Adviser Approved"
-                              : fee.approvalStatus === "rejected"
-                                ? "Adviser Rejected"
-                                : "Pending Adviser Approval"}
+                              : pendingChange
+                                ? "Due Date Pending Adviser"
+                                : fee.approvalStatus === "rejected"
+                                  ? "Adviser Rejected"
+                                  : "Pending Adviser Approval"}
                           </span>
                         </div>
                       </div>
@@ -1657,12 +1949,87 @@ export default function OrgDashboard() {
                                 {fee.semester ? `(${fee.semester})` : ""}
                               </span>
                             </div>
-                            {fee.dueDate && (
+                            <div className="space-y-1.5">
                               <div className="flex items-center justify-between text-amber-700 font-bold">
                                 <span>Due Date:</span>
-                                <span>{formatDueDate(fee.dueDate)}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className="flex items-center gap-1.5">
+                                    {fee.dueDateExtendedFrom && (
+                                      <span
+                                        title={`Extended from ${formatDueDate(fee.dueDateExtendedFrom)}`}
+                                        className="rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-800"
+                                      >
+                                        Extended
+                                      </span>
+                                    )}
+                                    {formatDueDate(fee.dueDate)}
+                                  </span>
+                                  {!fee.treasurerArchived && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDueDateDraft((current) => ({
+                                          ...current,
+                                          [fee._id]:
+                                            current[fee._id] ??
+                                            (pendingChange?.dueDate ||
+                                            fee.dueDate
+                                              ? new Date(
+                                                  pendingChange?.dueDate ||
+                                                    fee.dueDate,
+                                                )
+                                                  .toISOString()
+                                                  .slice(0, 10)
+                                              : ""),
+                                        }))
+                                      }
+                                      className="rounded-md border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                </div>
+                                {pendingChange && (
+                                  <p className="text-[10px] font-bold text-amber-700">
+                                    Requested:{" "}
+                                    {formatDueDate(pendingChange.dueDate)} ·
+                                    awaiting adviser approval
+                                  </p>
+                                )}
                               </div>
-                            )}
+                              {dueDateDraft[fee._id] !== undefined && (
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="date"
+                                    value={dueDateDraft[fee._id]}
+                                    onChange={(e) =>
+                                      setDueDateDraft((current) => ({
+                                        ...current,
+                                        [fee._id]: e.target.value,
+                                      }))
+                                    }
+                                    className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-800 focus:border-[#4A0E17] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingDueDateId === fee._id}
+                                    onClick={() => handleSaveDueDate(fee)}
+                                    className="rounded-lg bg-[#4A0E17] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#601520] disabled:opacity-50"
+                                  >
+                                    {savingDueDateId === fee._id
+                                      ? "Saving..."
+                                      : "Save"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => closeDueDateEditor(fee._id)}
+                                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                             <div className="pt-2 flex items-center justify-end gap-2">
                               {fee.approvalStatus !== "approved" &&
                                 Number(fee.paidMemberCount || 0) === 0 && (
@@ -1792,9 +2159,6 @@ export default function OrgDashboard() {
                             <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-extrabold border border-slate-200 tracking-wide">
                               CLASS
                             </span>
-                            <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#D4AF37]/15 text-[#7A610D] font-extrabold border border-[#D4AF37]/30 tracking-wide">
-                              {classOrg.acronym}
-                            </span>
                           </div>
                           <p className="text-xs text-slate-500 leading-relaxed">
                             President:{" "}
@@ -1802,8 +2166,10 @@ export default function OrgDashboard() {
                               {classOrg.president || "N/A"}
                             </span>
                             <span className="mx-1">•</span>
-                            {classOrg.members ?? 0} member
-                            {classOrg.members === 1 ? "" : "s"}
+                            {classOrg.total ?? classOrg.members ?? 0} student
+                            {(classOrg.total ?? classOrg.members) === 1
+                              ? ""
+                              : "s"}
                             <span className="mx-1">•</span>
                             <span
                               className={`px-2 py-0.5 rounded-full border font-bold text-[10px] ${
@@ -2097,6 +2463,7 @@ export default function OrgDashboard() {
                     {renderOfficerSearch("president", "president")}
                   </span>
                 </label>
+                {renderOfficerAccountNote("president")}
                 {[
                   ["presidentSurname", "Surname", "e.g. Dela Cruz", true],
                   ["presidentFirstName", "First Name", "e.g. Juan", true],
@@ -2205,6 +2572,7 @@ export default function OrgDashboard() {
                     {renderOfficerSearch("treasurer", "treasurer")}
                   </span>
                 </label>
+                {renderOfficerAccountNote("treasurer")}
                 {[
                   ["treasurerSurname", "Surname", "e.g. Santos", true],
                   ["treasurerFirstName", "First Name", "e.g. Maria", true],
@@ -2363,7 +2731,7 @@ export default function OrgDashboard() {
               <div className="space-y-5 text-xs">
                 <div className="grid grid-cols-3 gap-3 text-center">
                   {[
-                    ["Classmates", classDetail.memberCount ?? 0, "text-[#4A0E17]"],
+                    ["Regular Members", classDetail.memberCount ?? 0, "text-[#4A0E17]"],
                     ["Officers", classDetail.officerCount ?? 0, "text-[#8B6E10]"],
                     ["Total", classDetail.totalCount ?? 0, "text-emerald-700"],
                   ].map(([label, value, color]) => (
@@ -2421,7 +2789,7 @@ export default function OrgDashboard() {
 
                 <div>
                   <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400 mb-2">
-                    Classmates ({(classDetail.members || []).length})
+                    Regular Members ({(classDetail.members || []).length})
                   </p>
                   {(classDetail.members || []).length === 0 ? (
                     <p className="text-xs text-slate-400">

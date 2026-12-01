@@ -49,6 +49,15 @@ const stateLabels = {
   rejected: "Rejected",
 };
 
+const memberInitials = (name) =>
+  String(name || "")
+    .replace(/,/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
+
 /**
  * Class treasurer collections: approved parent dues are collected per
  * classmate (cash or e-wallet), monitored, and remitted to the organization
@@ -65,6 +74,11 @@ export default function ClassCollectionWorkspace() {
   const [recordForms, setRecordForms] = useState({});
   const [recordingId, setRecordingId] = useState("");
   const [remittingId, setRemittingId] = useState("");
+  // Clicking a classmate opens a focused payment sheet instead of expanding a
+  // full cash/e-wallet form for all 30+ rows at once.
+  const [selectedMemberId, setSelectedMemberId] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [recordError, setRecordError] = useState("");
 
   const loadAll = useCallback(async () => {
     setIsLoading(true);
@@ -82,7 +96,14 @@ export default function ClassCollectionWorkspace() {
       const memberList = Array.isArray(rosterResponse) ? rosterResponse : [];
       setFees(feeList);
       setParentOrg(feesResponse?.parent || null);
-      setRoster(memberList.filter((member) => member.role === "Member"));
+      // Dues apply to every student in the class, including the president and
+      // treasurer. Advisers/deans are not students and are excluded.
+      setRoster(
+        memberList.filter(
+          (member) =>
+            !["Faculty Adviser", "Department Dean"].includes(member.role),
+        ),
+      );
       setPayments(
         Array.isArray(paymentsResponse?.data) ? paymentsResponse.data : [],
       );
@@ -168,6 +189,68 @@ export default function ClassCollectionWorkspace() {
     return { collected, remitted, verified };
   }, [paymentsForFee]);
 
+  const paidCount = useMemo(
+    () =>
+      roster.filter((member) => {
+        const state = memberPaymentState(
+          paymentsForFee.get(String(member._id)),
+        );
+        return state !== "unpaid" && state !== "rejected";
+      }).length,
+    [roster, paymentsForFee],
+  );
+
+  const filteredRoster = useMemo(() => {
+    const query = memberSearch.trim().toLowerCase();
+    if (!query) return roster;
+    return roster.filter((member) =>
+      [member.name, member.email, member.idNumber].some((value) =>
+        String(value || "").toLowerCase().includes(query),
+      ),
+    );
+  }, [roster, memberSearch]);
+
+  const selectedMember = useMemo(
+    () =>
+      roster.find((member) => String(member._id) === selectedMemberId) || null,
+    [roster, selectedMemberId],
+  );
+  const selectedPayment = selectedMember
+    ? paymentsForFee.get(String(selectedMember._id))
+    : null;
+  const selectedState = memberPaymentState(selectedPayment);
+  const selectedForm = recordForms[selectedMemberId] || emptyRecordForm();
+  const canRecordSelected =
+    selectedState === "unpaid" || selectedState === "rejected";
+
+  const openMember = (member) => {
+    setRecordError("");
+    setSelectedMemberId(String(member._id));
+  };
+
+  const closeMember = () => {
+    setRecordError("");
+    setSelectedMemberId("");
+  };
+
+  // Changing the collection should not leave another fee's payment sheet open.
+  useEffect(() => {
+    setSelectedMemberId("");
+    setRecordError("");
+  }, [selectedFeeId]);
+
+  useEffect(() => {
+    if (!selectedMember) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setRecordError("");
+        setSelectedMemberId("");
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedMember]);
+
   const updateRecordForm = (memberId, patch) =>
     setRecordForms((current) => ({
       ...current,
@@ -181,10 +264,11 @@ export default function ClassCollectionWorkspace() {
       form.method === "GCASH" &&
       !/^\d{10,13}$/.test(form.referenceNumber.replace(/\D/g, ""))
     ) {
-      setNotice("Enter a valid 10-to-13-digit e-wallet reference number.");
+      setRecordError("Enter a valid 10-to-13-digit e-wallet reference number.");
       return;
     }
     setRecordingId(memberId);
+    setRecordError("");
     setNotice("");
     try {
       await API.post("/payments/class-collect", {
@@ -200,10 +284,13 @@ export default function ClassCollectionWorkspace() {
         delete next[memberId];
         return next;
       });
-      setNotice(`Payment recorded for ${member.name}.`);
+      setSelectedMemberId("");
       await loadAll();
+      setNotice(`Payment recorded for ${member.name}.`);
     } catch (requestError) {
-      setNotice(requestError.message || "Unable to record the payment.");
+      setRecordError(
+        requestError.message || "Unable to record the payment.",
+      );
     } finally {
       setRecordingId("");
     }
@@ -212,15 +299,17 @@ export default function ClassCollectionWorkspace() {
   const handleRemit = async (payment) => {
     const paymentId = String(payment._id);
     setRemittingId(paymentId);
+    setRecordError("");
     setNotice("");
     try {
       const response = await API.patch(`/payments/${paymentId}/remit`);
+      setSelectedMemberId("");
+      await loadAll();
       setNotice(
         response.message || "Payment remitted to the organization treasurer.",
       );
-      await loadAll();
     } catch (requestError) {
-      setNotice(requestError.message || "Unable to remit the payment.");
+      setRecordError(requestError.message || "Unable to remit the payment.");
     } finally {
       setRemittingId("");
     }
@@ -421,9 +510,25 @@ export default function ClassCollectionWorkspace() {
 
       {selectedFee && (
         <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs overflow-hidden">
-          <div className="px-6 py-4 bg-[#4A0E17]/5 border-b border-slate-200/80 text-xs font-bold text-[#4A0E17]">
-            {selectedFee.title} — {roster.length} classmate
-            {roster.length === 1 ? "" : "s"}
+          <div className="border-b border-slate-200/80 bg-[#4A0E17]/5 px-6 py-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-bold text-[#4A0E17]">
+                  {selectedFee.title}
+                </p>
+                <p className="mt-0.5 text-[11px] font-medium text-slate-500">
+                  {roster.length} classmate{roster.length === 1 ? "" : "s"} •{" "}
+                  {paidCount} paid • {roster.length - paidCount} unpaid
+                </p>
+              </div>
+              <input
+                value={memberSearch}
+                onChange={(event) => setMemberSearch(event.target.value)}
+                placeholder="Search classmate..."
+                aria-label="Search classmate"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17] sm:w-56"
+              />
+            </div>
           </div>
             {roster.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-400">
@@ -432,141 +537,262 @@ export default function ClassCollectionWorkspace() {
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {roster.map((member) => {
+                {filteredRoster.map((member) => {
                   const memberId = String(member._id);
-                  const payment = paymentsForFee.get(memberId);
-                  const state = memberPaymentState(payment);
-                  const form = recordForms[memberId] || emptyRecordForm();
-                  const canRecord = state === "unpaid" || state === "rejected";
-                  const isRecording = recordingId === memberId;
+                  const state = memberPaymentState(
+                    paymentsForFee.get(memberId),
+                  );
 
                   return (
-                    <div key={memberId} className="p-5 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-800 truncate">
-                            {member.name}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {member.email}
-                            {member.idNumber
-                              ? ` • ${member.idNumber}`
-                              : ""}
-                          </p>
-                        </div>
+                    <button
+                      key={memberId}
+                      type="button"
+                      onClick={() => openMember(member)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-3 text-left transition-colors hover:bg-[#4A0E17]/[0.03]"
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#4A0E17]/10 text-[11px] font-black text-[#4A0E17]">
+                          {memberInitials(member.name)}
+                        </span>
+                        <span className="truncate text-sm font-bold text-slate-800">
+                          {member.name}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
                         <span
-                          className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold ${stateStyles[state]}`}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${stateStyles[state]}`}
                         >
                           {stateLabels[state]}
                         </span>
-                      </div>
-
-                      {payment && state !== "unpaid" && (
-                        <p className="text-[11px] text-slate-500">
-                          {formatCurrency(payment.claimedAmount)} •{" "}
-                          {payment.paymentMethod === "CASH"
-                            ? `Cash${payment.cashReceiptNumber ? ` • ${payment.cashReceiptNumber}` : ""}`
-                            : `E-wallet • ${payment.referenceNumber || ""}`}
-                          {payment.remitted ? " • Remitted" : ""}
-                          {payment.status === "REJECTED" && payment.failureReason
-                            ? ` • Rejected: ${payment.failureReason}`
-                            : ""}
-                        </p>
-                      )}
-
-                      {canRecord ? (
-                        <div className="grid gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:grid-cols-2">
-                          <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-[11px] font-bold">
-                            {["CASH", "GCASH"].map((method) => (
-                              <button
-                                key={method}
-                                type="button"
-                                onClick={() =>
-                                  updateRecordForm(memberId, {
-                                    method,
-                                  })
-                                }
-                                aria-pressed={form.method === method}
-                                className={`flex-1 rounded-md px-3 py-1.5 transition-colors ${
-                                  form.method === method
-                                    ? "bg-[#4A0E17] text-white shadow-sm"
-                                    : "text-slate-500 hover:text-[#4A0E17]"
-                                }`}
-                              >
-                                {method === "CASH" ? "Cash" : "E-wallet"}
-                              </button>
-                            ))}
-                          </div>
-                          {form.method === "GCASH" ? (
-                            <input
-                              value={form.referenceNumber}
-                              onChange={(event) =>
-                                updateRecordForm(memberId, {
-                                  referenceNumber: event.target.value,
-                                })
-                              }
-                              placeholder="E-wallet ref. number"
-                              inputMode="numeric"
-                              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#4A0E17]"
-                            />
-                          ) : (
-                            <input
-                              value={form.cashReceiptNumber}
-                              onChange={(event) =>
-                                updateRecordForm(memberId, {
-                                  cashReceiptNumber: event.target.value,
-                                })
-                              }
-                              placeholder="Receipt no. (optional)"
-                              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#4A0E17]"
-                            />
-                          )}
-                          {form.method === "CASH" && (
-                            <input
-                              value={form.cashNotes}
-                              onChange={(event) =>
-                                updateRecordForm(memberId, {
-                                  cashNotes: event.target.value,
-                                })
-                              }
-                              placeholder="Notes (optional)"
-                              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#4A0E17] sm:col-span-2"
-                            />
-                          )}
-                          <div className="sm:col-span-2 flex justify-end">
-                            <button
-                              type="button"
-                              disabled={isRecording}
-                              onClick={() => handleRecord(member)}
-                              className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                            >
-                              {isRecording ? "Recording..." : "Record Payment"}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        state === "collected" && (
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              disabled={remittingId === String(payment._id)}
-                              onClick={() => handleRemit(payment)}
-                              className="rounded-lg border border-blue-300 bg-white px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
-                            >
-                              {remittingId === String(payment._id)
-                                ? "Remitting..."
-                                : "Remit to Org Treasurer"}
-                            </button>
-                          </div>
-                        )
-                      )}
-                    </div>
+                        <span
+                          aria-hidden="true"
+                          className="text-base leading-none text-slate-400"
+                        >
+                          ›
+                        </span>
+                      </span>
+                    </button>
                   );
                 })}
+                {filteredRoster.length === 0 && (
+                  <p className="px-5 py-10 text-center text-xs text-slate-400">
+                    No classmates match your search.
+                  </p>
+                )}
               </div>
             )}
           </div>
         )}
+
+      {selectedMember && selectedFee && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/50 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Record payment for ${selectedMember.name}`}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeMember();
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#7A610D]">
+                  {canRecordSelected ? "Record Payment" : "Payment Details"}
+                </p>
+                <h4 className="truncate text-base font-extrabold text-[#4A0E17]">
+                  {selectedMember.name}
+                </h4>
+                <p className="truncate text-[11px] text-slate-500">
+                  {selectedMember.email}
+                  {selectedMember.idNumber
+                    ? ` • ${selectedMember.idNumber}`
+                    : ""}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${stateStyles[selectedState]}`}
+                >
+                  {stateLabels[selectedState]}
+                </span>
+                <button
+                  type="button"
+                  onClick={closeMember}
+                  aria-label="Close"
+                  className="cursor-pointer rounded-lg px-2 py-1 text-lg leading-none text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4 px-5 py-4">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-600">
+                <span className="truncate">{selectedFee.title}</span>
+                <span className="shrink-0 text-[#4A0E17]">
+                  {formatCurrency(selectedFee.amount)}
+                </span>
+              </div>
+
+              {selectedPayment && selectedState !== "unpaid" && (
+                <div
+                  className={`space-y-1 rounded-xl border px-3 py-3 text-xs ${stateStyles[selectedState]}`}
+                >
+                  <div className="flex items-center justify-between gap-2 font-bold">
+                    <span>{formatCurrency(selectedPayment.claimedAmount)}</span>
+                    <span>{stateLabels[selectedState]}</span>
+                  </div>
+                  <p className="text-[11px] font-medium">
+                    {selectedPayment.paymentMethod === "CASH"
+                      ? `Cash${
+                          selectedPayment.cashReceiptNumber
+                            ? ` • Receipt ${selectedPayment.cashReceiptNumber}`
+                            : ""
+                        }`
+                      : `E-wallet${
+                          selectedPayment.referenceNumber
+                            ? ` • Ref ${selectedPayment.referenceNumber}`
+                            : ""
+                        }`}
+                    {selectedPayment.remitted ? " • Remitted" : ""}
+                  </p>
+                  {selectedState === "rejected" &&
+                    selectedPayment.failureReason && (
+                      <p className="text-[11px] font-semibold">
+                        Reason: {selectedPayment.failureReason}
+                      </p>
+                    )}
+                  {selectedState === "remitted" && (
+                    <p className="text-[11px] font-medium">
+                      Waiting for the organization treasurer to verify.
+                    </p>
+                  )}
+                  {selectedState === "verified" && (
+                    <p className="text-[11px] font-medium">
+                      Verified by the organization treasurer.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {recordError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                  {recordError}
+                </p>
+              )}
+
+              {canRecordSelected ? (
+                <div className="space-y-3">
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-slate-600">
+                      Payment method
+                    </p>
+                    <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-[11px] font-bold">
+                      {["CASH", "GCASH"].map((method) => (
+                        <button
+                          key={method}
+                          type="button"
+                          onClick={() =>
+                            updateRecordForm(selectedMemberId, { method })
+                          }
+                          aria-pressed={selectedForm.method === method}
+                          className={`flex-1 cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
+                            selectedForm.method === method
+                              ? "bg-[#4A0E17] text-white shadow-sm"
+                              : "text-slate-500 hover:text-[#4A0E17]"
+                          }`}
+                        >
+                          {method === "CASH" ? "Cash" : "E-wallet"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedForm.method === "GCASH" ? (
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      E-wallet reference number
+                      <input
+                        value={selectedForm.referenceNumber}
+                        onChange={(event) =>
+                          updateRecordForm(selectedMemberId, {
+                            referenceNumber: event.target.value,
+                          })
+                        }
+                        placeholder="10-13 digit reference number"
+                        inputMode="numeric"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17]"
+                      />
+                    </label>
+                  ) : (
+                    <>
+                      <label className="block text-[11px] font-bold text-slate-600">
+                        Receipt number (optional)
+                        <input
+                          value={selectedForm.cashReceiptNumber}
+                          onChange={(event) =>
+                            updateRecordForm(selectedMemberId, {
+                              cashReceiptNumber: event.target.value,
+                            })
+                          }
+                          placeholder="e.g. 00123"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17]"
+                        />
+                      </label>
+                      <label className="block text-[11px] font-bold text-slate-600">
+                        Notes (optional)
+                        <input
+                          value={selectedForm.cashNotes}
+                          onChange={(event) =>
+                            updateRecordForm(selectedMemberId, {
+                              cashNotes: event.target.value,
+                            })
+                          }
+                          placeholder="e.g. paid in class"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17]"
+                        />
+                      </label>
+                    </>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={closeMember}
+                      className="cursor-pointer rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={recordingId === selectedMemberId}
+                      onClick={() => handleRecord(selectedMember)}
+                      className="cursor-pointer rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      {recordingId === selectedMemberId
+                        ? "Recording..."
+                        : "Record Payment"}
+                    </button>
+                  </div>
+                </div>
+              ) : selectedState === "collected" ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={remittingId === String(selectedPayment._id)}
+                    onClick={() => handleRemit(selectedPayment)}
+                    className="cursor-pointer rounded-lg border border-blue-300 bg-white px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                  >
+                    {remittingId === String(selectedPayment._id)
+                      ? "Remitting..."
+                      : "Remit to Org Treasurer"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

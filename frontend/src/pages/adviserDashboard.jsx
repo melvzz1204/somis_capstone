@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
 import ResolutionReview from "../component/organization-main/resolutionReview";
@@ -127,6 +127,9 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     : "Faculty Adviser Portal";
   const reviewerLabel = isDean ? "Dean" : "Adviser";
   const [activeTab, setActiveTab] = useState("overview");
+  // "Manage Organization" shows the officer roster by default; advisers can
+  // switch to the full member directory to unlock a student's academic details.
+  const [rosterView, setRosterView] = useState("officers");
   const [user, setUser] = useState(null);
   const [resolutions, setResolutions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -137,6 +140,9 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
   const [isLoadingFees, setIsLoadingFees] = useState(false);
   const [feeActionId, setFeeActionId] = useState("");
   const [expandedFeeIds, setExpandedFeeIds] = useState({});
+  // Sub-tabs inside Dues Approval: only pending items need a decision, while
+  // All and Rejected let the adviser review what was already acted on.
+  const [feeView, setFeeView] = useState("pending");
 
   const toggleFeeDetails = (feeId) =>
     setExpandedFeeIds((current) => ({
@@ -186,11 +192,49 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     };
   }, [navigate, pendingStatus, portalRole]);
 
+  // A decision made in another tab/session leaves a stale copy in state, so
+  // quietly reload the fee list on focus and while the Dues tab is open.
+  const refreshFeeDrives = useCallback(async () => {
+    try {
+      const response = await API.get("/fees", {
+        params: { includeArchived: "true", _: Date.now() },
+      });
+      const feeData = response.data || response || [];
+      setFeeDrives(Array.isArray(feeData) ? feeData : []);
+    } catch {
+      // Keep the current list if a background refresh fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") refreshFeeDrives();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [refreshFeeDrives]);
+
+  useEffect(() => {
+    if (activeTab !== "dues") return undefined;
+    const interval = window.setInterval(refreshFeeDrives, 15_000);
+    return () => window.clearInterval(interval);
+  }, [activeTab, refreshFeeDrives]);
+
   const handleFeeReview = async (fee, decision) => {
+    const pendingChange =
+      fee.approvalStatus === "approved" ? null : fee.pendingDueDateChange;
+    const isDueDateChange = Boolean(pendingChange);
+    const feeLabel = fee.title || "this dues collection";
     let remarks = "";
     if (decision === "Rejected") {
       const input = window.prompt(
-        `Reason for rejecting "${fee.title || "this dues collection"}":`,
+        isDueDateChange
+          ? `Reason for rejecting the due date change for "${feeLabel}":`
+          : `Reason for rejecting "${feeLabel}":`,
       );
       if (input === null) return;
       remarks = input.trim();
@@ -200,7 +244,9 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       }
     } else if (
       !window.confirm(
-        `Approve "${fee.title || "this dues collection"}" for ₱${Number(fee.amount || 0).toFixed(2)}? Students will be able to pay once finalized.`,
+        isDueDateChange
+          ? `Approve the new due date (${formatDueDate(pendingChange.dueDate)}) for "${feeLabel}"? The current due date (${formatDueDate(fee.dueDate)}) stays until you approve.`
+          : `Approve "${feeLabel}" for ₱${Number(fee.amount || 0).toFixed(2)}? Students will be able to pay once finalized.`,
       )
     ) {
       return;
@@ -266,6 +312,14 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
   const pendingFeeCount = feeDrives.filter(
     (fee) => fee.approvalStatus === "pending_adviser",
   ).length;
+  const rejectedFeeCount = feeDrives.filter(
+    (fee) => fee.approvalStatus === "rejected",
+  ).length;
+  const visibleFeeDrives = feeDrives.filter((fee) => {
+    if (feeView === "pending") return fee.approvalStatus === "pending_adviser";
+    if (feeView === "rejected") return fee.approvalStatus === "rejected";
+    return true;
+  });
 
   const navItems = [
     { id: "overview", label: "Overview", icon: <DashboardIcon /> },
@@ -411,7 +465,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                 </p>
               </div>
             </div>
-            <span className="shrink-0 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
+            <span className="hidden sm:inline-flex shrink-0 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
               {formatAcademicPeriod(activePeriod)}
             </span>
           </div>
@@ -463,10 +517,8 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Signatory Status
                   </p>
-                  <p className="text-sm font-bold text-[#4A0E17]">
-                    {isDean
-                      ? "President + Adviser + Dean + Director"
-                      : "President + Adviser"}
+                  <p className="text-xs font-bold leading-5 text-[#4A0E17]">
+                    President → Adviser → Dean → Director → OVPSAS
                   </p>
                 </div>
               </div>
@@ -510,16 +562,54 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
 
           {!isDean && activeTab === "officers" && (
             <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
-              <OrganizationMembers user={user} org={organization} />
+              <div
+                className="mb-5 flex flex-wrap gap-2"
+                role="tablist"
+                aria-label="Organization roster views"
+              >
+                {[
+                  { id: "officers", label: "Executive Officers" },
+                  { id: "members", label: "Regular Members" },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={rosterView === tab.id}
+                    onClick={() => setRosterView(tab.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      rosterView === tab.id
+                        ? "bg-[#4A0E17] text-white shadow-sm"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <OrganizationMembers
+                user={user}
+                org={organization}
+                view={rosterView}
+              />
             </div>
           )}
 
           {!isDean && activeTab === "dues" && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
-                <h3 className="text-sm font-extrabold text-[#4A0E17]">
-                  Dues Collection Approval
-                </h3>
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="text-sm font-extrabold text-[#4A0E17]">
+                    Dues Collection Approval
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={refreshFeeDrives}
+                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Refresh
+                  </button>
+                </div>
                 <p className="mt-1 text-xs leading-5 text-slate-600">
                   The Organization President initiates dues collections. Your
                   approval finalizes a collection so students can pay. Only
@@ -527,26 +617,81 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                   can be approved.
                 </p>
               </div>
+              <div
+                className="flex flex-wrap gap-2"
+                role="tablist"
+                aria-label="Dues approval filters"
+              >
+                {[
+                  {
+                    id: "pending",
+                    label: "For Approval",
+                    count: pendingFeeCount,
+                  },
+                  { id: "all", label: "All", count: feeDrives.length },
+                  {
+                    id: "rejected",
+                    label: "Rejected",
+                    count: rejectedFeeCount,
+                  },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={feeView === tab.id}
+                    onClick={() => setFeeView(tab.id)}
+                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+                      feeView === tab.id
+                        ? "bg-[#4A0E17] text-white shadow-sm"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {tab.label}
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
+                        feeView === tab.id
+                          ? "bg-white/20 text-white"
+                          : "bg-white text-slate-500"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
               {isLoadingFees ? (
                 <p className="text-xs text-slate-500">
                   Loading dues collections...
                 </p>
-              ) : feeDrives.length === 0 ? (
+              ) : visibleFeeDrives.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center">
                   <p className="text-xs font-bold text-slate-700">
-                    No dues collections submitted
+                    {feeView === "pending"
+                      ? "No dues collections for approval"
+                      : feeView === "rejected"
+                        ? "No rejected dues collections"
+                        : "No dues collections submitted"}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Collections created by the president will appear here for
-                    approval.
+                    {feeView === "pending"
+                      ? "Collections waiting for your decision will appear here."
+                      : feeView === "rejected"
+                        ? "Collections you rejected will appear here."
+                        : "Collections created by the president will appear here."}
                   </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 items-start">
-                  {feeDrives.map((fee, idx) => {
+                  {visibleFeeDrives.map((fee, idx) => {
                     // Unique per rendered card so one toggle can never open
                     // another card, even if an id is missing.
                     const cardFeeId = fee._id || `dues-${idx}`;
+                    // Approved takes precedence over a stale pending request.
+                    const pendingChange =
+                      fee.approvalStatus === "approved"
+                        ? null
+                        : fee.pendingDueDateChange;
                     return (
                     <div
                       key={cardFeeId}
@@ -574,9 +719,11 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                           >
                             {fee.approvalStatus === "approved"
                               ? "Adviser Approved"
-                              : fee.approvalStatus === "rejected"
-                                ? "Adviser Rejected"
-                                : "Pending Adviser Approval"}
+                              : pendingChange
+                                ? "Due Date Change Pending"
+                                : fee.approvalStatus === "rejected"
+                                  ? "Adviser Rejected"
+                                  : "Pending Adviser Approval"}
                           </span>
                         </div>
                       </div>
@@ -584,6 +731,20 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                         <p className="text-xs text-slate-600 line-clamp-2">
                           {fee.description}
                         </p>
+                      )}
+                      {pendingChange && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+                          <p className="font-black">Requested due date change</p>
+                          <p className="mt-1">
+                            Current: {formatDueDate(fee.dueDate)} → Requested:{" "}
+                            {formatDueDate(pendingChange.dueDate)}
+                          </p>
+                          <p className="mt-1 text-[10px]">
+                            The new date takes effect once you approve it.
+                            Rejecting keeps the current approved collection and
+                            its original due date.
+                          </p>
+                        </div>
                       )}
                       <div className="pt-3 border-t border-slate-200/80 space-y-2 text-[11px] text-slate-500">
                         <div className="grid grid-cols-3 gap-2 text-center">
@@ -702,7 +863,9 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                           >
                             {feeActionId === fee._id
                               ? "Saving..."
-                              : "Approve"}
+                              : pendingChange
+                                ? "Approve change"
+                                : "Approve"}
                           </button>
                           <button
                             type="button"
@@ -710,7 +873,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                             onClick={() => handleFeeReview(fee, "Rejected")}
                             className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-[11px] font-black text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                           >
-                            Reject
+                            {pendingChange ? "Reject change" : "Reject"}
                           </button>
                         </div>
                       )}

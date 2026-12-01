@@ -114,6 +114,26 @@ const feeSchema = new mongoose.Schema(
       reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
       reviewedAt: Date,
     },
+    // A due-date edit by the president is held until the adviser reviews it.
+    // The live dueDate is intentionally left unchanged while this is pending.
+    // Set when the adviser approves a president-requested deadline extension,
+    // so student/organizer views can flag that the due date was extended.
+    dueDateExtendedFrom: Date,
+    pendingDueDateChange: {
+      // Not marked `required` so legacy fees without a pending request remain
+      // valid when Mongoose initializes the nested path.
+      dueDate: Date,
+      previousDueDate: Date,
+      previousApprovalStatus: {
+        type: String,
+        enum: ["pending_adviser", "approved", "rejected"],
+      },
+      // No schema default: a default here makes Mongoose re-create an empty
+      // pending object on every later save, even after an adviser decision
+      // cleared it. updateFeeDueDate sets this explicitly.
+      requestedAt: Date,
+      requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    },
     // The adopted resolution that authorizes this fee drive. Kept optional at
     // the schema level so legacy fees remain valid on save(); enforced for new
     // documents via the isNew hook below and in the controller.

@@ -129,7 +129,12 @@ export default function ClassDashboard() {
 
   const organization =
     typeof user.organization === "object" ? user.organization : null;
-  const classmates = roster.filter((member) => member.role === "Member");
+  // Every student in the class counts, including the president and treasurer.
+  // Officer rows are not duplicated in the roster anymore, so this is the
+  // true class size.
+  const students = roster.filter(
+    (member) => !["Faculty Adviser", "Department Dean"].includes(member.role),
+  );
   const president = roster.find((member) => member.role === "President");
   const treasurer = roster.find((member) => member.role === "Treasurer");
   const parentName =
@@ -271,10 +276,10 @@ export default function ClassDashboard() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-5 border border-slate-200/80 rounded-2xl bg-white shadow-xs space-y-1.5">
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                    Classmates Listed
+                    Students in Class
                   </p>
                   <p className="text-xl font-bold text-[#4A0E17]">
-                    {classmates.length}
+                    {students.length}
                   </p>
                 </div>
                 <div className="p-5 border border-slate-200/80 rounded-2xl bg-white shadow-xs space-y-1.5">

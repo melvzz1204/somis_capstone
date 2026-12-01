@@ -2166,8 +2166,10 @@ export default function OrgDashboard() {
                               {classOrg.president || "N/A"}
                             </span>
                             <span className="mx-1">•</span>
-                            {classOrg.members ?? 0} member
-                            {classOrg.members === 1 ? "" : "s"}
+                            {classOrg.total ?? classOrg.members ?? 0} student
+                            {(classOrg.total ?? classOrg.members) === 1
+                              ? ""
+                              : "s"}
                             <span className="mx-1">•</span>
                             <span
                               className={`px-2 py-0.5 rounded-full border font-bold text-[10px] ${
@@ -2729,7 +2731,7 @@ export default function OrgDashboard() {
               <div className="space-y-5 text-xs">
                 <div className="grid grid-cols-3 gap-3 text-center">
                   {[
-                    ["Classmates", classDetail.memberCount ?? 0, "text-[#4A0E17]"],
+                    ["Regular Members", classDetail.memberCount ?? 0, "text-[#4A0E17]"],
                     ["Officers", classDetail.officerCount ?? 0, "text-[#8B6E10]"],
                     ["Total", classDetail.totalCount ?? 0, "text-emerald-700"],
                   ].map(([label, value, color]) => (
@@ -2787,7 +2789,7 @@ export default function OrgDashboard() {
 
                 <div>
                   <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-400 mb-2">
-                    Classmates ({(classDetail.members || []).length})
+                    Regular Members ({(classDetail.members || []).length})
                   </p>
                   {(classDetail.members || []).length === 0 ? (
                     <p className="text-xs text-slate-400">

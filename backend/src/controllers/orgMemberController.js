@@ -283,6 +283,24 @@ const isOwnOrganizationRecord = (req, member) => {
 // Effective class roster: manually added class rows plus parent-organization
 // members whose section matches the class section (onboarded students are
 // counted automatically). Class rows win ties by email.
+//
+// One person can have more than one row in the class roster: student officers
+// historically received an extra "Member" row on top of their President /
+// Treasurer row. Keep a single row per email and prefer the officer row so the
+// class is not double-counted and officers stay visible in the roster.
+const CLASS_ROW_CARRY_OVER_FIELDS = [
+  "idNumber",
+  "birthday",
+  "year",
+  "program",
+  "section",
+  "surname",
+  "firstName",
+  "middleInitial",
+  "suffix",
+  "avatar",
+];
+
 const getEffectiveClassRoster = async (classOrgId) => {
   const classOrg = await Organization.findById(classOrgId).select(
     "organizationType parentOrganization section name",
@@ -290,10 +308,32 @@ const getEffectiveClassRoster = async (classOrgId) => {
   if (!classOrg || classOrg.organizationType !== "class") return null;
 
   const classMembers = await Member.find({ organization: classOrg._id }).lean();
-  const merged = classMembers.map((member) => ({ ...member }));
-  const seen = new Set(
-    merged.map((member) => String(member.email || "").toLowerCase()),
-  );
+  const merged = [];
+  const byEmail = new Map();
+
+  classMembers.forEach((member) => {
+    const key = String(member.email || "").trim().toLowerCase();
+    if (!key) {
+      merged.push({ ...member });
+      return;
+    }
+    const existingIndex = byEmail.get(key);
+    if (existingIndex === undefined) {
+      byEmail.set(key, merged.length);
+      merged.push({ ...member });
+      return;
+    }
+    const existing = merged[existingIndex];
+    if (existing.role === "Member" && member.role !== "Member") {
+      const replacement = { ...member };
+      CLASS_ROW_CARRY_OVER_FIELDS.forEach((field) => {
+        if (!replacement[field] && existing[field]) {
+          replacement[field] = existing[field];
+        }
+      });
+      merged[existingIndex] = replacement;
+    }
+  });
 
   if (classOrg.parentOrganization && classOrg.section) {
     const sectionKey = String(classOrg.section).trim().toLowerCase();
@@ -305,9 +345,9 @@ const getEffectiveClassRoster = async (classOrgId) => {
       if (String(member.section || "").trim().toLowerCase() !== sectionKey) {
         return;
       }
-      const key = String(member.email || "").toLowerCase();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
+      const key = String(member.email || "").trim().toLowerCase();
+      if (!key || byEmail.has(key)) return;
+      byEmail.set(key, merged.length);
       merged.push({ ...member, autoListed: true });
     });
   }
@@ -340,6 +380,15 @@ const ensureOfficerMemberRow = async (user) => {
     const email = String(user.email || "").toLowerCase().trim();
     if (!email) return null;
     const orgId = user.organization?._id || user.organization;
+
+    // In a class organization the officer's own roster row already represents
+    // the student. Adding a second "Member" row would list the same person
+    // twice and inflate the class's student count.
+    const org = await Organization.findById(orgId).select("organizationType");
+    if (org?.organizationType === "class") {
+      return await Member.findOne({ organization: orgId, email });
+    }
+
     const existing = await Member.findOne({
       organization: orgId,
       email,
@@ -531,9 +580,13 @@ exports.getMembersByOrg = async (req, res) => {
       return res.status(400).json({ message: "Organization ID is required." });
     }
 
-    // Class presidents see the effective class roster (manual rows + onboarded
-    // parent members matched by section), so it is cached under its own key.
-    const isClassView = req.user?.role === "org_admin";
+    // Class rosters are effective rosters (manual rows + onboarded parent
+    // members matched by section), so every class role — not just the
+    // president — must see the same student list. Cache it under its own key.
+    const organization = await Organization.findById(orgId)
+      .select("organizationType")
+      .lean();
+    const isClassView = organization?.organizationType === "class";
     const cacheKey = `${orgId}:${isClassView ? "class" : "org"}`;
 
     const cached = readRosterCache(cacheKey);

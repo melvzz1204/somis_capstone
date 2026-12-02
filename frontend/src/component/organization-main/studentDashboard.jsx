@@ -598,7 +598,9 @@ export default function StudentDashboard({ user: propsUser }) {
     const refreshFees = async () => {
       if (document.visibilityState !== "visible") return;
       try {
-        const cacheBust = { params: { _: Date.now() } };
+        const cacheBust = {
+          params: { memberView: "true", _: Date.now() },
+        };
         const [feeResult, paymentResult] = await Promise.allSettled([
           API.get("/fees", cacheBust),
           API.get("/payments/mine", cacheBust),
@@ -671,7 +673,7 @@ export default function StudentDashboard({ user: propsUser }) {
             attendanceResult,
             finesResult,
           ] = await Promise.allSettled([
-            API.get("/fees"),
+            API.get("/fees", { params: { memberView: "true" } }),
             API.get("/fees/clearance"),
             API.get("/payments/mine"),
             API.get("/events"),
@@ -1116,6 +1118,14 @@ export default function StudentDashboard({ user: propsUser }) {
       ),
     );
   const activeFeeCount = fees.filter((fee) => fee.status === "active").length;
+  // Member-view fees include the owning organization so a class member paying
+  // a parent-organization due sees the parent's GCash/PayMaya details.
+  const paymentOrganization =
+    selectedFee?.org &&
+    typeof selectedFee.org === "object" &&
+    selectedFee.org.name
+      ? selectedFee.org
+      : organization;
   const pendingPaymentCount = payments.filter(
     (payment) => payment.status === "PENDING_MANUAL_REVIEW",
   ).length;
@@ -1126,9 +1136,19 @@ export default function StudentDashboard({ user: propsUser }) {
   const findOfficerName = (role) =>
     officerRoster.find((officer) => officer.role?.trim().toLowerCase() === role)
       ?.name;
-  const deanName = findOfficerName("department dean");
+  const parentOrganization =
+    organization?.parentOrganization &&
+    typeof organization.parentOrganization === "object" &&
+    organization.parentOrganization.name
+      ? organization.parentOrganization
+      : null;
+  const deanName =
+    findOfficerName("department dean") || parentOrganization?.dean || "";
   const adviserName =
-    findOfficerName("faculty adviser") || organization?.adviser || "";
+    findOfficerName("faculty adviser") ||
+    organization?.adviser ||
+    parentOrganization?.adviser ||
+    "";
   const presidentName =
     findOfficerName("president") || organization?.president || "";
   const otherOfficers = officerRoster.filter(
@@ -1603,6 +1623,21 @@ export default function StudentDashboard({ user: propsUser }) {
                           {organization.adviser || "Not recorded"}
                         </p>
                       </div>
+                      {parentOrganization && (
+                        <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-4">
+                          <p className="text-[10px] uppercase font-bold text-slate-400">
+                            Parent Organization
+                          </p>
+                          <p className="font-bold text-slate-800 mt-1">
+                            {parentOrganization.name}
+                          </p>
+                          {parentOrganization.acronym && (
+                            <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                              {parentOrganization.acronym}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-4">
                         <p className="text-[10px] uppercase font-bold text-slate-400">
                           President
@@ -1630,7 +1665,11 @@ export default function StudentDashboard({ user: propsUser }) {
                         </h3>
                         <p className="mt-0.5 text-[11px] text-slate-500">
                           Registered leadership of{" "}
-                          {organization.acronym || organization.name}.
+                          {organization.acronym || organization.name}
+                          {parentOrganization
+                            ? ` under ${parentOrganization.name}`
+                            : ""}
+                          .
                         </p>
                       </div>
                       <span className="shrink-0 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/15 px-2.5 py-1 text-[10px] font-bold text-[#6f1c1c]">
@@ -1648,6 +1687,26 @@ export default function StudentDashboard({ user: propsUser }) {
                     ) : (
                       <div className="overflow-x-auto rounded-xl bg-slate-50/70 p-3 sm:p-5">
                         <div className="mx-auto min-w-[560px] max-w-4xl">
+                          {parentOrganization && (
+                            <>
+                              <div className="flex justify-center">
+                                <div className="w-56 rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-center shadow-sm">
+                                  <p className="text-[9px] font-black uppercase tracking-wider text-slate-500">
+                                    Parent Organization
+                                  </p>
+                                  <p className="mt-1 truncate text-xs font-extrabold text-[#4A0E17]">
+                                    {parentOrganization.name}
+                                  </p>
+                                  {parentOrganization.acronym && (
+                                    <p className="mt-0.5 truncate text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                                      {parentOrganization.acronym}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="mx-auto h-5 w-px bg-[#D4AF37]" />
+                            </>
+                          )}
                           {/* Level 1: Department Dean */}
                           <div className="flex justify-center">
                             <div className="w-56 rounded-xl border border-[#D4AF37]/50 bg-white px-3 py-2 text-center shadow-sm">
@@ -1761,7 +1820,9 @@ export default function StudentDashboard({ user: propsUser }) {
                     <button
                       type="button"
                       onClick={() => {
-                        const cacheBust = { params: { _: Date.now() } };
+                        const cacheBust = {
+                          params: { memberView: "true", _: Date.now() },
+                        };
                         Promise.allSettled([
                           API.get("/fees", cacheBust),
                           API.get("/payments/mine", cacheBust),
@@ -2772,25 +2833,25 @@ export default function StudentDashboard({ user: propsUser }) {
                   </div>
                 )}
                 {paymentMethod === "GCASH" &&
-                  (organization?.gcashNumber ||
-                    organization?.paymayaNumber ||
-                    organization?.gcashQrImage) && (
+                  (paymentOrganization?.gcashNumber ||
+                    paymentOrganization?.paymayaNumber ||
+                    paymentOrganization?.gcashQrImage) && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
                       <p className="font-bold">Send your payment here:</p>
                       <div className="mt-2 flex items-center gap-3">
-                        {organization?.gcashQrImage && (
+                        {paymentOrganization?.gcashQrImage && (
                           <img
-                            src={organization.gcashQrImage}
+                            src={paymentOrganization.gcashQrImage}
                             alt="GCash QR code"
                             className="h-24 w-24 shrink-0 rounded-lg border border-emerald-200 bg-white object-contain"
                           />
                         )}
                         <div className="space-y-1 font-semibold">
-                          {organization?.gcashNumber && (
-                            <p>GCash: {organization.gcashNumber}</p>
+                          {paymentOrganization?.gcashNumber && (
+                            <p>GCash: {paymentOrganization.gcashNumber}</p>
                           )}
-                          {organization?.paymayaNumber && (
-                            <p>PayMaya: {organization.paymayaNumber}</p>
+                          {paymentOrganization?.paymayaNumber && (
+                            <p>PayMaya: {paymentOrganization.paymayaNumber}</p>
                           )}
                         </div>
                       </div>

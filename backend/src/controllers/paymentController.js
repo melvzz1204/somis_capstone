@@ -9,6 +9,7 @@ const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
 } = require("../util/academicPeriod");
+const { getMemberOrganizationIds } = require("../util/memberOrganizations");
 const {
   PAYMENT_STATUSES,
   normalizeReferenceNumber,
@@ -55,9 +56,12 @@ const createPayment = async (req, res) => {
   }
 
   try {
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
     const fee = await Fee.findOne({
       _id: feeId,
-      org: req.user.organization,
+      org: { $in: scopedOrganizationIds },
       ...getAcademicPeriodFilter(await getCurrentAcademicPeriod()),
       status: "active",
       approvalStatus: { $in: ["approved", null] },
@@ -397,8 +401,11 @@ const verifyBatchPdf = async (req, res) => {
 const listMyPayments = async (req, res) => {
   try {
     const period = await getCurrentAcademicPeriod();
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
     const periodFees = await Fee.find({
-      org: req.user.organization,
+      org: { $in: scopedOrganizationIds },
       ...getAcademicPeriodFilter(period),
     })
       .select("_id")

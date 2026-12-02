@@ -788,9 +788,41 @@ exports.getMyOrganization = async (req, res) => {
       .select("name email role status avatar")
       .lean();
 
+    const organizationPayload = organization.toObject
+      ? organization.toObject()
+      : { ...organization };
+    // A class inherits the faculty adviser and affiliation of its parent
+    // organization. Return the parent as an object so the member portal can
+    // show both without a second request.
+    if (
+      organizationPayload.organizationType === "class" &&
+      organizationPayload.parentOrganization
+    ) {
+      const parentOrganization = await Organization.findById(
+        organizationPayload.parentOrganization,
+      )
+        .select(
+          "name acronym college adviser president email status organizationType",
+        )
+        .lean();
+      if (parentOrganization) {
+        const parentDean = await Member.findOne({
+          organization: parentOrganization._id,
+          role: "Department Dean",
+        })
+          .select("name")
+          .lean();
+        parentOrganization.dean = parentDean?.name || "";
+        organizationPayload.parentOrganization = parentOrganization;
+        if (!organizationPayload.adviser) {
+          organizationPayload.adviser = parentOrganization.adviser || "";
+        }
+      }
+    }
+
     return res.status(200).json({
       user,
-      organization,
+      organization: organizationPayload,
       membership,
       roster,
       studentProfile,

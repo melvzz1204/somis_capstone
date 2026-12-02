@@ -9,6 +9,7 @@ const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
 } = require("../util/academicPeriod");
+const { getMemberOrganizationIds } = require("../util/memberOrganizations");
 const User = require("../models/User");
 
 const TARGET_LEVELS = [
@@ -390,13 +391,23 @@ const getFees = async (req, res) => {
       });
     }
 
+    // The Member Portal must only return dues that apply to the signed-in
+    // member. Organization staff portals keep their broader collection view.
+    const isMemberView =
+      req.query.memberView === "true" || req.user.role === "student";
+    // A class account is scoped to the class organization, but its members
+    // also belong to the parent organization and must see the parent dues.
+    const scopedOrganizationIds = isMemberView
+      ? await getMemberOrganizationIds(orgId)
+      : [orgId];
+
     await archiveExpiredFees(orgId);
-    const query = { org: orgId };
+    const query = { org: { $in: scopedOrganizationIds } };
     const activePeriod = await getCurrentAcademicPeriod();
 
     if (
+      isMemberView ||
       req.user.role === "treasurer" ||
-      req.user.role === "student" ||
       req.user.role === "org_admin" ||
       req.user.role === "adviser"
     ) {
@@ -404,6 +415,7 @@ const getFees = async (req, res) => {
     }
 
     if (
+      !isMemberView &&
       (req.user.role === "treasurer" ||
         req.user.role === "org_admin" ||
         req.user.role === "adviser") &&
@@ -414,22 +426,23 @@ const getFees = async (req, res) => {
 
     // Organization staff can filter by adviser approval state.
     if (
+      !isMemberView &&
       ["org_admin", "adviser", "treasurer"].includes(req.user.role) &&
       req.query.approvalStatus
     ) {
       query.approvalStatus = String(req.query.approvalStatus);
     }
 
-    if (req.user.role === "student") {
+    if (isMemberView) {
       const studentProfile = await StudentProfile.findOne({
         user: req.user._id,
       }).select("yearLevel");
 
       query.status = { $in: ["active", "archived"] };
-      // Students only see finalized (adviser-approved) collections.
+      // Members only see finalized (adviser-approved) collections.
       // `{ $in: ["approved", null] }` keeps legacy fees (no approval field)
       // visible while new collections require explicit adviser approval.
-      // Students can no longer hide fees via a personal archive.
+      // Members can no longer hide fees via a personal archive.
       query.approvalStatus = { $in: ["approved", null] };
       query.$or = [
         { "targetMembers.student": req.user._id },
@@ -443,11 +456,22 @@ const getFees = async (req, res) => {
     }
 
     const feeQuery = Fee.find(query).sort({ dueDate: 1, createdAt: -1 });
-    if (req.user.role === "student") feeQuery.select("-targetMembers");
+    if (isMemberView) {
+      // A class member may be paying a parent-organization collection, so the
+      // payment dialog needs the parent's e-wallet channels, not the class's.
+      feeQuery
+        .select("-targetMembers")
+        .populate(
+          "org",
+          "name acronym gcashNumber paymayaNumber gcashQrImage",
+        );
+    }
     const fees = await feeQuery;
-    const data = ["treasurer", "org_admin", "adviser"].includes(req.user.role)
-      ? await addCollectionProgress(fees)
-      : fees;
+    const data =
+      !isMemberView &&
+      ["treasurer", "org_admin", "adviser"].includes(req.user.role)
+        ? await addCollectionProgress(fees)
+        : fees;
 
     res.status(200).json({
       success: true,
@@ -488,8 +512,9 @@ const getClearanceFees = async (req, res) => {
     const studentIdNumber = String(
       studentProfile?.studentIdNumber || "",
     ).trim();
+    const scopedOrganizationIds = await getMemberOrganizationIds(orgId);
     const fees = await Fee.find({
-      org: orgId,
+      org: { $in: scopedOrganizationIds },
       approvalStatus: { $in: ["approved", null] },
       ...getAcademicPeriodFilter(await getCurrentAcademicPeriod()),
     })

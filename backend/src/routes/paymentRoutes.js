@@ -27,6 +27,17 @@ const {
 
 const router = express.Router();
 
+// Officer accounts can also open the Member Portal when they are listed as
+// regular members. Treat every member role consistently for the student-facing
+// payment endpoints so officers can settle their own dues.
+const MEMBER_PORTAL_ROLES = [
+  "student",
+  "org_admin",
+  "secretary",
+  "treasurer",
+  "pio",
+];
+
 router.get("/audit", protect, authorize("treasurer"), listPaymentAudit);
 router.post("/cash", protect, authorize("treasurer"), recordCashPayment);
 // Class collection flow: class treasurers record and remit classmate
@@ -53,21 +64,21 @@ router.post(
   validatePdfSignature,
   verifyBatchPdf,
 );
-router.get(
-  "/mine",
-  protect,
-  authorize("student", "org_admin", "secretary", "treasurer", "pio"),
-  listMyPayments,
-);
+router.get("/mine", protect, authorize(...MEMBER_PORTAL_ROLES), listMyPayments);
 router.post(
   "/upload-receipt",
   protect,
-  authorize("student"),
+  authorize(...MEMBER_PORTAL_ROLES),
   receiptUpload.single("receipt"),
   validateReceiptSignature,
   uploadReceipt,
 );
-router.post("/", protect, authorize("student"), createPayment);
-router.get("/:paymentId", protect, authorize("student"), getMyPayment);
+router.post("/", protect, authorize(...MEMBER_PORTAL_ROLES), createPayment);
+router.get(
+  "/:paymentId",
+  protect,
+  authorize(...MEMBER_PORTAL_ROLES),
+  getMyPayment,
+);
 
 module.exports = router;

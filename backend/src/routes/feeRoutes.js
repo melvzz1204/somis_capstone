@@ -4,6 +4,7 @@ const {
   createFee,
   previewFeeTargets,
   getFees,
+  getBorrowingSources,
   getClearanceFees,
   updateFee,
   updateFeeDueDate,
@@ -30,6 +31,15 @@ router.get(
   protect,
   authorize("org_admin"),
   previewFeeTargets,
+);
+
+// Active dues collections a secretary can borrow from when drafting a
+// resolution. Aggregate amounts only, no per-member payment details.
+router.get(
+  "/borrowing-sources",
+  protect,
+  authorize("secretary", "org_admin"),
+  getBorrowingSources,
 );
 
 // Approved parent dues a class treasurer may collect from classmates.

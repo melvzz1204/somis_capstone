@@ -69,7 +69,7 @@ export default function PortalChooserModal({
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-800 group-hover:text-[#7A610D]">
-                Officer Portal — {officerLabel}
+                Officer Portal · {officerLabel}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Manage rosters, dues, meetings, resolutions, and proposals for
@@ -90,7 +90,7 @@ export default function PortalChooserModal({
                 Member Portal
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Continue as a student member — pay dues, join events
+                Continue as a student member: pay dues, join events
                 and meetings, and track your clearance.
               </p>
             </div>

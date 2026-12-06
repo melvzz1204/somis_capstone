@@ -2,6 +2,7 @@ const Fee = require("../models/Fee");
 const Member = require("../models/MemberOrganization");
 const Payment = require("../models/Payment");
 const Transaction = require("../models/Transaction");
+const FundBorrowing = require("../models/FundBorrowing");
 const StudentFeeArchive = require("../models/StudentFeeArchive");
 const StudentProfile = require("../models/studentProfile");
 const Resolution = require("../models/Resolution");
@@ -9,8 +10,20 @@ const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
 } = require("../util/academicPeriod");
-const { getMemberOrganizationIds } = require("../util/memberOrganizations");
+const {
+  getMemberOrganizationIds,
+  getOrganizationWithChildrenIds,
+} = require("../util/memberOrganizations");
 const User = require("../models/User");
+const { getPaymentFeeAllocations } = require("../util/paymentAllocations");
+const {
+  getFeeBorrowingBreakdown,
+  roundMoney,
+} = require("../util/fundBorrowings");
+const { markNotificationSeen } = require("./notificationController");
+
+const markDuesSeen = (userId) =>
+  markNotificationSeen(userId, ["dues"]).catch(() => {});
 
 const TARGET_LEVELS = [
   "All",
@@ -26,21 +39,44 @@ const normalizeEmail = (value) =>
     .trim()
     .toLowerCase();
 
+// Roster rows are one per entry, but an officer can also have a leftover
+// "Member" row with the same email. Keep one row per email, preferring the
+// officer row, so dues targets match the unique head count.
+const dedupeRosterByEmail = (members = []) => {
+  const roleRank = (member) => (member.role === "Member" ? 1 : 0);
+  const seen = new Set();
+  const unique = [];
+  [...members]
+    .sort((left, right) => roleRank(left) - roleRank(right))
+    .forEach((member) => {
+      const key = normalizeEmail(member.email);
+      if (key) {
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
+      unique.push(member);
+    });
+  return unique;
+};
+
 const resolveTargetMembers = async (orgId, targetYearLevel) => {
+  const scopedOrganizationIds = await getOrganizationWithChildrenIds(orgId);
   const rosterQuery = {
-    organization: orgId,
+    organization: { $in: scopedOrganizationIds },
     role: { $nin: ["Faculty Adviser", "Department Dean"] },
   };
   if (targetYearLevel !== "All") rosterQuery.year = targetYearLevel;
 
-  const rosterMembers = await Member.find(rosterQuery)
-    .select("idNumber name email year program section role")
-    .lean();
+  const rosterMembers = dedupeRosterByEmail(
+    await Member.find(rosterQuery)
+      .select("idNumber name email year program section role")
+      .lean(),
+  );
   const rosterEmails = rosterMembers.map((member) =>
     normalizeEmail(member.email),
   );
   const linkedUsers = await User.find({
-    organization: orgId,
+    organization: { $in: scopedOrganizationIds },
     email: { $in: rosterEmails },
     status: "Active",
   })
@@ -79,22 +115,187 @@ const resolveTargetMembers = async (orgId, targetYearLevel) => {
   };
 };
 
+const ALL_PERIOD_ROLES = ["treasurer", "org_admin", "adviser"];
+
+// Financial snapshot per dues collection for the treasurer ledger. Expenses
+// charged to a collection and amounts lent out through internal borrowings
+// reduce what is still available from that collection.
+const addCollectionLedger = async (fees, period) => {
+  if (!fees.length) return fees;
+  const feeIds = fees.map((fee) => fee._id);
+  const [expenseRows, borrowingRows] = await Promise.all([
+    Transaction.aggregate([
+      {
+        $match: {
+          fundingFee: { $in: feeIds },
+          type: "expense",
+          status: { $ne: "Rejected" },
+          ...getAcademicPeriodFilter(period),
+        },
+      },
+      { $group: { _id: "$fundingFee", total: { $sum: "$amount" } } },
+    ]),
+    FundBorrowing.aggregate([
+      {
+        $match: {
+          sourceFee: { $in: feeIds },
+          sourceType: "Dues",
+          status: { $in: ["Active", "Partially repaid", "Overdue"] },
+        },
+      },
+      {
+        $group: {
+          _id: "$sourceFee",
+          total: {
+            $sum: {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    { $ifNull: ["$principal", 0] },
+                    { $ifNull: ["$amountRepaid", 0] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]),
+  ]);
+  const expensesByFee = new Map(
+    expenseRows.map((row) => [String(row._id), Number(row.total || 0)]),
+  );
+  const borrowingsByFee = new Map(
+    borrowingRows.map((row) => [String(row._id), Number(row.total || 0)]),
+  );
+
+  // Link each borrowing to the dues collection it was raised for. The fee and
+  // the borrowing share the same adopted resolution, so no title matching is
+  // needed. If several fees share a resolution, the first one owns the link.
+  const resolutionToFee = new Map();
+  fees.forEach((fee) => {
+    const resolutionId = String(fee.resolution || "");
+    if (resolutionId && !resolutionToFee.has(resolutionId)) {
+      resolutionToFee.set(resolutionId, String(fee._id));
+    }
+  });
+  const resolutionIds = [...resolutionToFee.keys()];
+  const borrowedFundRows = resolutionIds.length
+    ? await FundBorrowing.find({
+        resolution: { $in: resolutionIds },
+        ...getAcademicPeriodFilter(period),
+      })
+        .select("_id resolution principal amountRepaid status")
+        .lean()
+    : [];
+  const borrowedIds = borrowedFundRows.map((row) => row._id);
+  const borrowedExpenseRows = borrowedIds.length
+    ? await Transaction.aggregate([
+        {
+          $match: {
+            fundingBorrowing: { $in: borrowedIds },
+            type: "expense",
+            status: { $ne: "Rejected" },
+            ...getAcademicPeriodFilter(period),
+          },
+        },
+        {
+          $group: {
+            _id: "$fundingBorrowing",
+            total: { $sum: "$amount" },
+          },
+        },
+      ])
+    : [];
+  const chargedByBorrowing = new Map(
+    borrowedExpenseRows.map((row) => [
+      String(row._id),
+      Number(row.total || 0),
+    ]),
+  );
+  const borrowedByFee = new Map();
+  borrowedFundRows.forEach((row) => {
+    const feeId = resolutionToFee.get(String(row.resolution));
+    if (!feeId) return;
+    const principal = Number(row.principal || 0);
+    const repaid = Number(row.amountRepaid || 0);
+    const charged = Number(chargedByBorrowing.get(String(row._id)) || 0);
+    const outstanding = Math.max(0, principal - repaid);
+    const current = borrowedByFee.get(feeId) || {
+      amount: 0,
+      spent: 0,
+      available: 0,
+    };
+    current.amount += principal;
+    current.spent += charged;
+    if (row.status !== "Pending receipt") {
+      current.available += Math.max(0, outstanding - charged);
+    }
+    borrowedByFee.set(feeId, current);
+  });
+
+  return fees.map((fee) => {
+    const postedExpenses = roundMoney(expensesByFee.get(String(fee._id)) || 0);
+    const outstandingBorrowings = roundMoney(
+      borrowingsByFee.get(String(fee._id)) || 0,
+    );
+    const borrowed = borrowedByFee.get(String(fee._id)) || {
+      amount: 0,
+      spent: 0,
+      available: 0,
+    };
+    return {
+      ...fee,
+      postedExpenses,
+      outstandingBorrowings,
+      borrowedAmount: roundMoney(borrowed.amount),
+      borrowedSpent: roundMoney(borrowed.spent),
+      borrowedAvailable: roundMoney(borrowed.available),
+      availableAmount: roundMoney(
+        Number(fee.collectedAmount || 0) -
+          postedExpenses -
+          outstandingBorrowings,
+      ),
+    };
+  });
+};
+
+// Only organization staff can request a cross-period dues list. Member views
+// stay scoped to the active academic period.
+const canBypassAcademicPeriod = ({ role, isMemberView, allPeriods }) =>
+  !isMemberView &&
+  String(allPeriods) === "true" &&
+  ALL_PERIOD_ROLES.includes(role);
+
+const getVerifiedPaymentAmount = (payment) =>
+  payment?.status === "VERIFIED" ? Number(payment.claimedAmount || 0) : 0;
+
 const addCollectionProgress = async (fees) => {
   if (!fees.length) return fees;
   const feeIds = fees.map((fee) => fee._id);
   const payments = await Payment.find({
-    fee: { $in: feeIds },
+    $or: [
+      { fee: { $in: feeIds } },
+      { "feeAllocations.fee": { $in: feeIds } },
+    ],
     status: { $in: ["VERIFIED", "PENDING_MANUAL_REVIEW"] },
   })
     .select(
-      "fee student member claimedAmount status paymentMethod verifiedAt createdAt",
+      "fee feeAllocations student member claimedAmount status paymentMethod verifiedAt createdAt",
     )
     .lean();
   const paymentsByFee = new Map();
   payments.forEach((payment) => {
-    const key = String(payment.fee);
-    if (!paymentsByFee.has(key)) paymentsByFee.set(key, []);
-    paymentsByFee.get(key).push(payment);
+    getPaymentFeeAllocations(payment).forEach((allocation) => {
+      const key = String(allocation.fee);
+      if (!paymentsByFee.has(key)) paymentsByFee.set(key, []);
+      paymentsByFee.get(key).push({
+        ...payment,
+        fee: allocation.fee,
+        claimedAmount: allocation.amount,
+      });
+    });
   });
 
   return fees.map((feeDocument) => {
@@ -127,6 +328,7 @@ const addCollectionProgress = async (fees) => {
         paymentStatus: payment?.status || "UNPAID",
         paymentMethod: payment?.paymentMethod || null,
         paidAt: payment?.verifiedAt || payment?.createdAt || null,
+        paidAmount: getVerifiedPaymentAmount(payment),
       };
     });
     const targetMemberCount = fee.targetMemberCount || targetMembers.length;
@@ -193,6 +395,64 @@ const normalizeFeeFields = (body = {}) => {
   };
 };
 
+const getDuesPlanFromResolution = (resolution) => {
+  const proposal = resolution?.activityProposal || {};
+  if (!proposal.requiresFeeCollection) return null;
+
+  const title = String(proposal.duesCollectionTitle || "").trim();
+  const category = String(proposal.duesCollectionCategory || "").trim();
+  const amount = Number(proposal.duesCollectionAmount);
+
+  if (!title || !category || !Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+
+  // Collection-only resolutions own the target year level. Activity
+  // resolutions keep the existing fee-creation target picker.
+  const isCollectionOnly = proposal.proposalType === "collection";
+  const targetYearLevel = [
+    "All",
+    "1st Year",
+    "2nd Year",
+    "3rd Year",
+    "4th Year",
+    "5th Year+",
+  ].includes(proposal.duesCollectionTargetYearLevel)
+    ? proposal.duesCollectionTargetYearLevel
+    : "All";
+
+  return {
+    title,
+    category,
+    amount,
+    ...(isCollectionOnly ? { targetYearLevel } : {}),
+  };
+};
+
+// The adopted resolution's dues plan is authoritative. Any client supplied
+// title, category, or amount is replaced so the collection cannot drift from
+// what the signatories approved.
+const withDuesPlanFields = (body = {}, plan) =>
+  plan
+    ? {
+        ...body,
+        title: plan.title,
+        category: plan.category,
+        amount: plan.amount,
+        ...(plan.targetYearLevel
+          ? { targetYearLevel: plan.targetYearLevel }
+          : {}),
+      }
+    : body;
+
+// Academic periods are controlled by OVPSAS. New collections always use the
+// active period, while edits keep the period the collection was created with.
+const withAcademicPeriodFields = (body = {}, period) => ({
+  ...body,
+  academicYear: period?.academicYear || body.academicYear,
+  semester: period?.semester || body.semester,
+});
+
 const archiveExpiredFees = async (orgId) => {
   const now = new Date();
   await Fee.updateMany(
@@ -243,17 +503,6 @@ const previewFeeTargets = async (req, res) => {
 
 const createFee = async (req, res) => {
   try {
-    const {
-      title,
-      category,
-      amount,
-      academicYear,
-      semester,
-      targetYearLevel,
-      dueDate,
-      description,
-    } = req.body;
-
     const targetOrgId = req.user?.organization;
 
     if (!targetOrgId) {
@@ -261,25 +510,6 @@ const createFee = async (req, res) => {
         success: false,
         message:
           "Organization ID is required. Could not associate fee with an organization.",
-      });
-    }
-
-    const feeFields = normalizeFeeFields({
-      title,
-      category,
-      amount,
-      academicYear,
-      semester,
-      targetYearLevel,
-      dueDate,
-      description,
-    });
-
-    if (!feeFields) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Provide a valid collection amount, academic details, and due date.",
       });
     }
 
@@ -297,7 +527,9 @@ const createFee = async (req, res) => {
       resolution = await Resolution.findOne({
         _id: resolutionId,
         org: targetOrgId,
-      }).select("status resolutionNumber adviserReview");
+      }).select(
+        "status resolutionNumber adviserReview activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount",
+      );
     } catch (_error) {
       resolution = null;
     }
@@ -334,6 +566,33 @@ const createFee = async (req, res) => {
       });
     }
 
+    const duesPlan = getDuesPlanFromResolution(resolution);
+    if (!duesPlan) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "The selected resolution has no complete dues collection plan. Update and re-adopt the resolution before creating this collection.",
+      });
+    }
+
+    // The plan and the active OVPSAS period control the collection details,
+    // not the request body.
+    const activePeriod = await getCurrentAcademicPeriod();
+    const feeFields = normalizeFeeFields(
+      withAcademicPeriodFields(
+        withDuesPlanFields(req.body, duesPlan),
+        activePeriod,
+      ),
+    );
+
+    if (!feeFields) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Provide a valid collection amount, academic details, and due date.",
+      });
+    }
+
     const { targetMembers } = await resolveTargetMembers(
       targetOrgId,
       feeFields.targetYearLevel,
@@ -361,6 +620,7 @@ const createFee = async (req, res) => {
     });
     const [feeWithProgress] = await addCollectionProgress([newFee]);
 
+    await markDuesSeen(req.user._id);
     res.status(201).json({
       success: true,
       message: `Collection created for ${targetMembers.length} member${targetMembers.length === 1 ? "" : "s"} and submitted for adviser approval.`,
@@ -404,12 +664,15 @@ const getFees = async (req, res) => {
     await archiveExpiredFees(orgId);
     const query = { org: { $in: scopedOrganizationIds } };
     const activePeriod = await getCurrentAcademicPeriod();
+    const includeAllPeriods = canBypassAcademicPeriod({
+      role: req.user.role,
+      isMemberView,
+      allPeriods: req.query.allPeriods,
+    });
 
     if (
-      isMemberView ||
-      req.user.role === "treasurer" ||
-      req.user.role === "org_admin" ||
-      req.user.role === "adviser"
+      !includeAllPeriods &&
+      (isMemberView || ALL_PERIOD_ROLES.includes(req.user.role))
     ) {
       Object.assign(query, getAcademicPeriodFilter(activePeriod));
     }
@@ -444,8 +707,10 @@ const getFees = async (req, res) => {
       // visible while new collections require explicit adviser approval.
       // Members can no longer hide fees via a personal archive.
       query.approvalStatus = { $in: ["approved", null] };
+      const memberEmail = normalizeEmail(req.user.email);
       query.$or = [
         { "targetMembers.student": req.user._id },
+        ...(memberEmail ? [{ "targetMembers.email": memberEmail }] : []),
         {
           targetMembers: { $size: 0 },
           targetYearLevel: {
@@ -466,12 +731,17 @@ const getFees = async (req, res) => {
           "name acronym gcashNumber paymayaNumber gcashQrImage",
         );
     }
+    if (!isMemberView) {
+      feeQuery.populate("adviserReview.reviewedBy", "name email");
+    }
     const fees = await feeQuery;
-    const data =
+    const isStaffView =
       !isMemberView &&
-      ["treasurer", "org_admin", "adviser"].includes(req.user.role)
-        ? await addCollectionProgress(fees)
-        : fees;
+      ["treasurer", "org_admin", "adviser"].includes(req.user.role);
+    let data = isStaffView ? await addCollectionProgress(fees) : fees;
+    if (isStaffView) {
+      data = await addCollectionLedger(data, activePeriod);
+    }
 
     res.status(200).json({
       success: true,
@@ -585,7 +855,26 @@ const updateFee = async (req, res) => {
       });
     }
 
-    const feeFields = normalizeFeeFields(req.body);
+    // Keep an existing collection aligned with its adopted resolution plan.
+    let duesPlan = null;
+    const resolutionRef = fee.resolution?._id || fee.resolution;
+    if (resolutionRef) {
+      try {
+        const resolution = await Resolution.findById(resolutionRef).select(
+          "activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount",
+        );
+        duesPlan = getDuesPlanFromResolution(resolution);
+      } catch (_error) {
+        duesPlan = null;
+      }
+    }
+
+    const feeFields = normalizeFeeFields(
+      withAcademicPeriodFields(
+        withDuesPlanFields(req.body, duesPlan),
+        fee,
+      ),
+    );
     if (!feeFields) {
       return res.status(400).json({
         success: false,
@@ -646,6 +935,7 @@ const updateFee = async (req, res) => {
     await fee.save();
     const [feeWithProgress] = await addCollectionProgress([fee]);
 
+    await markDuesSeen(req.user._id);
     res.json({
       success: true,
       message: "Fee collection updated successfully.",
@@ -707,9 +997,14 @@ const updateFeeDueDate = async (req, res) => {
         message: "The due date is already set to that date.",
       });
     }
+    // Mongoose exposes an empty object for this nested path even when no
+    // request exists, so only a stored dueDate counts as a live request.
+    const existingPendingChange = fee.pendingDueDateChange?.dueDate
+      ? fee.pendingDueDateChange
+      : null;
     if (
-      fee.pendingDueDateChange &&
-      dateKey(fee.pendingDueDateChange.dueDate) === dateKey(parsedDueDate)
+      existingPendingChange &&
+      dateKey(existingPendingChange.dueDate) === dateKey(parsedDueDate)
     ) {
       return res.status(400).json({
         success: false,
@@ -718,11 +1013,17 @@ const updateFeeDueDate = async (req, res) => {
     }
 
     // Hold the change for adviser review. The current dueDate and collection
-    // status stay as-is until the adviser approves the request.
+    // status stay as-is until the adviser approves the request. When the
+    // president edits the request before the adviser acts, keep the original
+    // approval status so rejecting it cannot demote an approved collection.
+    // Clear any earlier review so a stale rejection badge does not linger
+    // while the new request is pending.
+    fee.adviserReview = undefined;
     fee.pendingDueDateChange = {
       dueDate: parsedDueDate,
       previousDueDate: fee.dueDate,
-      previousApprovalStatus: fee.approvalStatus,
+      previousApprovalStatus:
+        existingPendingChange?.previousApprovalStatus || fee.approvalStatus,
       requestedAt: new Date(),
       requestedBy: req.user._id,
     };
@@ -730,6 +1031,7 @@ const updateFeeDueDate = async (req, res) => {
     await fee.save();
     const [feeWithProgress] = await addCollectionProgress([fee]);
 
+    await markDuesSeen(req.user._id);
     return res.json({
       success: true,
       message: "Due date change submitted for adviser approval.",
@@ -764,6 +1066,7 @@ const archiveFee = async (req, res) => {
       });
     }
 
+    await markDuesSeen(req.user._id);
     return res.json({
       success: true,
       message: "Fee collection archived for the organization president.",
@@ -789,6 +1092,7 @@ const restoreFee = async (req, res) => {
     return res
       .status(404)
       .json({ success: false, message: "Archived fee collection not found." });
+  await markDuesSeen(req.user._id);
   return res.json({
     success: true,
     message: "Fee collection restored.",
@@ -812,6 +1116,7 @@ const deleteFee = async (req, res) => {
     StudentFeeArchive.deleteMany({ fee: fee._id }),
     Fee.deleteOne({ _id: fee._id }),
   ]);
+  await markDuesSeen(req.user._id);
   return res.json({
     success: true,
     message: "Fee collection permanently deleted.",
@@ -822,7 +1127,13 @@ const deleteFee = async (req, res) => {
 // approving applies the requested date, while rejecting keeps the original
 // approved collection and its original deadline intact.
 const applyFeeReviewDecision = (fee, decision, remarks, reviewedBy, now = new Date()) => {
-  const pendingChange = fee.pendingDueDateChange;
+  // A persisted fee always exposes `pendingDueDateChange` as an object, even
+  // when empty, so only a stored dueDate means the president requested a
+  // change. Without this guard a normal approval clears the required dueDate
+  // and fails validation.
+  const pendingChange = fee.pendingDueDateChange?.dueDate
+    ? fee.pendingDueDateChange
+    : null;
   let message;
   if (pendingChange) {
     if (decision === "Approved") {
@@ -841,6 +1152,9 @@ const applyFeeReviewDecision = (fee, decision, remarks, reviewedBy, now = new Da
     fee.pendingDueDateChange = undefined;
   } else {
     fee.approvalStatus = decision === "Approved" ? "approved" : "rejected";
+    // Clear any empty nested object left by Mongoose so it cannot be mistaken
+    // for a pending request on a later save.
+    fee.pendingDueDateChange = undefined;
     message =
       decision === "Approved"
         ? "Dues collection approved and finalized."
@@ -849,6 +1163,9 @@ const applyFeeReviewDecision = (fee, decision, remarks, reviewedBy, now = new Da
   fee.adviserReview = {
     decision,
     remarks: String(remarks).trim(),
+    reviewType: pendingChange ? "due_date_change" : "collection",
+    previousDueDate: pendingChange?.previousDueDate || undefined,
+    requestedDueDate: pendingChange?.dueDate || undefined,
     reviewedBy,
     reviewedAt: now,
   };
@@ -875,6 +1192,14 @@ const refreshFeeTargetRoster = async (fee, resolve = resolveTargetMembers) => {
   });
   fee.targetMembers = merged;
   fee.targetMemberCount = merged.length;
+  // Keep the expected collection in step with the target list; adding members
+  // without updating the expected total would leave the fee showing a stale
+  // amount.
+  const amount = Number(fee.amount);
+  if (Number.isFinite(amount) && amount >= 0) {
+    fee.expectedCollection =
+      Math.round(merged.length * amount * 100) / 100;
+  }
   return merged.length;
 };
 
@@ -937,7 +1262,7 @@ const reviewFee = async (req, res) => {
     // An approved deadline extension re-opens the collection, so refresh the
     // target roster to include students who joined since the fee was created.
     // Otherwise they would never see the extended date or be able to pay.
-    const hasDueDateChange = Boolean(fee.pendingDueDateChange);
+    const hasDueDateChange = Boolean(fee.pendingDueDateChange?.dueDate);
     const message = applyFeeReviewDecision(
       fee,
       decision,
@@ -950,6 +1275,7 @@ const reviewFee = async (req, res) => {
     await fee.save();
     const [feeWithProgress] = await addCollectionProgress([fee]);
 
+    await markDuesSeen(req.user._id);
     return res.json({
       success: true,
       message,
@@ -965,10 +1291,93 @@ const reviewFee = async (req, res) => {
   }
 };
 
+// A dues collection can be a borrowing source only while it is active,
+// approved, not archived, and not past its due date. These pure helpers keep
+// the eligibility rules and response shape testable without a database.
+const isBorrowingSourceEligible = (fee, now = new Date()) => {
+  if (!fee) return false;
+  const status = String(fee.status || "").trim().toLowerCase();
+  if (["archived", "closed"].includes(status)) return false;
+  if (fee.treasurerArchived === true) return false;
+  const approval = String(fee.approvalStatus || "").trim().toLowerCase();
+  if (approval && approval !== "approved") return false;
+  if (fee.dueDate && new Date(fee.dueDate).getTime() < now.getTime()) {
+    return false;
+  }
+  return true;
+};
+
+const toBorrowingSourceSummary = (fee, breakdown = {}) => {
+  const targetMemberCount = Number(
+    fee.targetMemberCount || (fee.targetMembers || []).length || 0,
+  );
+  const amount = roundMoney(fee.amount);
+  const expectedCollection = roundMoney(
+    fee.expectedCollection || targetMemberCount * amount,
+  );
+  return {
+    _id: fee._id,
+    title: fee.title,
+    amount,
+    targetMemberCount,
+    expectedCollection,
+    collectedAmount: roundMoney(breakdown.verifiedAmount),
+    availableForBorrowing: roundMoney(breakdown.availableAmount),
+  };
+};
+
+/**
+ * @desc    Active dues collections the secretary can borrow from
+ * @route   GET /api/v1/fees/borrowing-sources
+ * @access  Private (Secretary, Organization President)
+ */
+const getBorrowingSources = async (req, res) => {
+  try {
+    const period = await getCurrentAcademicPeriod();
+    const now = new Date();
+    const fees = await Fee.find({
+      org: req.user.organization,
+      ...getAcademicPeriodFilter(period),
+      status: { $nin: ["archived", "closed"] },
+      approvalStatus: { $in: ["approved", null] },
+      treasurerArchived: { $ne: true },
+      dueDate: { $gte: now },
+    })
+      .select(
+        "org title amount targetMemberCount targetMembers expectedCollection status approvalStatus dueDate treasurerArchived academicYear semester",
+      )
+      .sort({ dueDate: 1, createdAt: -1 })
+      .lean();
+
+    const data = await Promise.all(
+      fees
+        .filter((fee) => isBorrowingSourceEligible(fee, now))
+        .map(async (fee) => {
+          const breakdown = await getFeeBorrowingBreakdown({
+            organizationId: fee.org,
+            feeId: fee._id,
+          });
+          return toBorrowingSourceSummary(fee, breakdown);
+        }),
+    );
+
+    return res.json({ success: true, count: data.length, data });
+  } catch (error) {
+    console.error("Error fetching borrowing sources:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not retrieve borrowing sources.",
+    });
+  }
+};
+
 module.exports = {
   createFee,
   previewFeeTargets,
   getFees,
+  getBorrowingSources,
+  isBorrowingSourceEligible,
+  toBorrowingSourceSummary,
   getClearanceFees,
   updateFee,
   updateFeeDueDate,
@@ -976,6 +1385,12 @@ module.exports = {
   applyFeeReviewDecision,
   refreshFeeTargetRoster,
   resolveTargetMembers,
+  dedupeRosterByEmail,
+  getDuesPlanFromResolution,
+  withDuesPlanFields,
+  withAcademicPeriodFields,
+  canBypassAcademicPeriod,
+  getVerifiedPaymentAmount,
   archiveFee,
   restoreFee,
   deleteFee,

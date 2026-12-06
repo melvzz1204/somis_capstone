@@ -6,6 +6,8 @@ const Resolution = require("../models/Resolution");
 const Organization = require("../models/OrganizationModels");
 const AttendanceFine = require("../models/AttendanceFine");
 const User = require("../models/User");
+const { getMemberOrganizationIds } = require("../util/memberOrganizations");
+const { getCurrentAcademicPeriod } = require("../util/academicPeriod");
 
 const ATTENDANCE_PHASES = new Set([
   "morning_in",
@@ -322,11 +324,19 @@ const createEvent = async (req, res) => {
       org: req.user.organization,
       resolution: resolution._id,
       title: activity.proposalTitle,
-      category: activity.activityCategory,
+      category:
+        activity.activityCategory === "Others" &&
+        String(activity.activityCategoryOther || "").trim()
+          ? String(activity.activityCategoryOther).trim()
+          : activity.activityCategory,
       description: activity.projectDescription,
       startDateTime,
       endDateTime,
-      venue: activity.targetVenue,
+      venue:
+        activity.targetVenue === "Others" &&
+        String(activity.targetVenueOther || "").trim()
+          ? String(activity.targetVenueOther).trim()
+          : activity.targetVenue,
       targetAudience: activity.targetAudience,
       expectedAttendees: activity.expectedAttendees,
       projectLeadPerson: activity.projectLeadPerson,
@@ -1102,18 +1112,37 @@ const markManualAttendance = async (req, res) => {
 
 const getMyAttendanceFines = async (req, res) => {
   try {
-    const fines = await AttendanceFine.find({
-      org: req.user.organization,
+    const includeWaived =
+      String(req.query.includeWaived || "").toLowerCase() === "true";
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
+    const query = {
+      org: { $in: scopedOrganizationIds },
       student: req.user._id,
-      status: "UNPAID",
-    })
-      .populate("event", "title startDateTime")
+    };
+    if (!includeWaived) query.status = "UNPAID";
+
+    const fines = await AttendanceFine.find(query)
+      .populate(
+        "event",
+        "title startDateTime endDateTime venue attendanceDays attendanceQr",
+      )
+      .populate("org", "name acronym gcashNumber paymayaNumber gcashQrImage")
       .sort({ createdAt: -1 })
       .lean();
+    const total = fines
+      .filter((fine) => fine.status === "UNPAID")
+      .reduce((sum, fine) => sum + Number(fine.amount || 0), 0);
+    const waivedTotal = fines
+      .filter((fine) => fine.status === "WAIVED")
+      .reduce((sum, fine) => sum + Number(fine.amount || 0), 0);
+
     return res.json({
       success: true,
       data: fines,
-      total: fines.reduce((sum, fine) => sum + Number(fine.amount || 0), 0),
+      total,
+      waivedTotal,
     });
   } catch (error) {
     console.error("Error fetching student attendance fines:", error);
@@ -1137,6 +1166,174 @@ const getMyAttendance = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Could not fetch your attendance records.",
+    });
+  }
+};
+
+const listOrganizationAttendanceFines = async (req, res) => {
+  try {
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
+    const query = { org: { $in: scopedOrganizationIds } };
+
+    const status = String(req.query.status || "").trim().toUpperCase();
+    if (status) query.status = status;
+    if (req.query.event) query.event = req.query.event;
+    if (req.query.student) query.student = req.query.student;
+    if (req.query.academicYear) {
+      query.academicYear = String(req.query.academicYear).trim();
+    }
+
+    const fines = await AttendanceFine.find(query)
+      .populate("event", "title startDateTime endDateTime venue")
+      .populate("student", "name email")
+      .populate("member", "name idNumber role")
+      .populate("waivedBy", "name role")
+      .populate("paidBy", "name role")
+      .sort({ createdAt: -1 })
+      .limit(1000)
+      .lean();
+
+    const summary = fines.reduce(
+      (state, fine) => {
+        const amount = Number(fine.amount || 0);
+        state.count += 1;
+        state.total += amount;
+        if (fine.status === "PAID") {
+          state.paidCount += 1;
+          state.paidTotal += amount;
+        } else if (fine.status === "WAIVED") {
+          state.waivedCount += 1;
+          state.waivedTotal += amount;
+        } else {
+          state.unpaidCount += 1;
+          state.unpaidTotal += amount;
+        }
+        return state;
+      },
+      {
+        count: 0,
+        total: 0,
+        paidCount: 0,
+        paidTotal: 0,
+        waivedCount: 0,
+        waivedTotal: 0,
+        unpaidCount: 0,
+        unpaidTotal: 0,
+      },
+    );
+
+    return res.json({ success: true, count: fines.length, summary, data: fines });
+  } catch (error) {
+    console.error("Error fetching organization attendance fines:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch attendance fines.",
+    });
+  }
+};
+
+const waiveAttendanceFine = async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason) {
+      return res.status(400).json({
+        success: false,
+        message: "An exemption reason is required.",
+      });
+    }
+
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
+    const fine = await AttendanceFine.findOne({
+      _id: req.params.id,
+      org: { $in: scopedOrganizationIds },
+    });
+    if (!fine) {
+      return res.status(404).json({
+        success: false,
+        message: "Attendance fine not found for your organization.",
+      });
+    }
+    if (fine.status === "PAID") {
+      return res.status(409).json({
+        success: false,
+        message: "A paid attendance fine cannot be exempted.",
+      });
+    }
+
+    fine.status = "WAIVED";
+    fine.waivedBy = req.user._id;
+    fine.waivedAt = new Date();
+    fine.waiverReason = reason;
+    fine.paidAt = null;
+    fine.paidBy = null;
+    fine.payment = null;
+    await fine.save();
+
+    return res.json({
+      success: true,
+      message: "Attendance fine marked as exempted.",
+      data: fine,
+    });
+  } catch (error) {
+    console.error("Error waiving attendance fine:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not waive the attendance fine.",
+    });
+  }
+};
+
+const unwaiveAttendanceFine = async (req, res) => {
+  try {
+    const scopedOrganizationIds = await getMemberOrganizationIds(
+      req.user.organization,
+    );
+    const fine = await AttendanceFine.findOne({
+      _id: req.params.id,
+      org: { $in: scopedOrganizationIds },
+    });
+    if (!fine) {
+      return res.status(404).json({
+        success: false,
+        message: "Attendance fine not found for your organization.",
+      });
+    }
+    if (fine.status === "PAID") {
+      return res.status(409).json({
+        success: false,
+        message: "A paid attendance fine cannot be reopened.",
+      });
+    }
+    if (fine.status !== "WAIVED") {
+      return res.status(409).json({
+        success: false,
+        message: "This attendance fine is not exempted.",
+      });
+    }
+
+    fine.status = "UNPAID";
+    fine.waivedBy = null;
+    fine.waivedAt = null;
+    fine.waiverReason = "";
+    fine.paidAt = null;
+    fine.paidBy = null;
+    fine.payment = null;
+    await fine.save();
+
+    return res.json({
+      success: true,
+      message: "Attendance fine reopened.",
+      data: fine,
+    });
+  } catch (error) {
+    console.error("Error reopening attendance fine:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not reopen the attendance fine.",
     });
   }
 };
@@ -1253,24 +1450,56 @@ const finalizeEventAttendanceFines = async (req, res) => {
     // lunch out, afternoon in, afternoon out) on every day of the event.
     const totalDays = Math.max(1, buildAttendanceDays(event).length);
     const totalCheckpoints = totalDays * ATTENDANCE_PHASES.size;
+    const period = await getCurrentAcademicPeriod();
 
     const attendees = await EventAttendance.find({ event: event._id })
       .select(
         "student member status days presentAt morningInAt lunchOutAt afternoonInAt afternoonOutAt",
       )
       .lean();
+    const existingFines = await AttendanceFine.find({ event: event._id }).lean();
+    const existingFineByStudent = new Map(
+      existingFines.map((fine) => [String(fine.student), fine]),
+    );
     const fines = [];
     for (const record of attendees) {
       const missedCheckpoints = computeMissedCheckpoints(record, totalDays);
+      const existing = existingFineByStudent.get(String(record.student));
       if (missedCheckpoints <= 0) {
-        await AttendanceFine.deleteOne({
-          event: event._id,
-          student: record.student,
-        });
+        // Keep settled fines as an audit trail when an event is re-finalized.
+        if (!existing || existing.status === "UNPAID") {
+          await AttendanceFine.deleteOne({
+            event: event._id,
+            student: record.student,
+          });
+        }
         continue;
       }
 
       const fineAmount = amount * missedCheckpoints;
+      let status = "UNPAID";
+      let paidAt = null;
+      let paidBy = null;
+      let payment = null;
+      let waivedAt = null;
+      let waivedBy = null;
+      let waiverReason = "";
+
+      if (existing?.status === "WAIVED") {
+        status = "WAIVED";
+        waivedAt = existing.waivedAt || null;
+        waivedBy = existing.waivedBy || null;
+        waiverReason = existing.waiverReason || "";
+      } else if (
+        existing?.status === "PAID" &&
+        Number(existing.amount || 0) === fineAmount
+      ) {
+        status = "PAID";
+        paidAt = existing.paidAt || null;
+        paidBy = existing.paidBy || null;
+        payment = existing.payment || null;
+      }
+
       fines.push(
         await AttendanceFine.findOneAndUpdate(
           { event: event._id, student: record.student },
@@ -1281,10 +1510,18 @@ const finalizeEventAttendanceFines = async (req, res) => {
               amount: fineAmount,
               rate: amount,
               missedCheckpoints,
-              reason: `Missed ${missedCheckpoints} attendance ${
-                missedCheckpoints === 1 ? "checkpoint" : "checkpoints"
-              } from ${event.title}`,
-              status: "UNPAID",
+              reason: `Missed ${missedCheckpoints} checkpoint${
+                missedCheckpoints === 1 ? "" : "s"
+              }`,
+              academicYear: period.academicYear,
+              semester: period.semester,
+              status,
+              paidAt,
+              paidBy,
+              payment,
+              waivedAt,
+              waivedBy,
+              waiverReason,
             },
           },
           {
@@ -1444,7 +1681,9 @@ const getEventAttendance = async (req, res) => {
     // Surface the finalized fine (if any) per student so officers can see the
     // effect of "Finalize absent-student fines" right in the roster.
     const fineRecords = await AttendanceFine.find({ event: event._id })
-      .select("student amount rate missedCheckpoints status")
+      .select(
+        "student amount rate missedCheckpoints status waivedAt waiverReason paidAt",
+      )
       .lean();
     const fineByStudent = new Map(
       fineRecords.map((fine) => [String(fine.student), fine]),
@@ -1534,6 +1773,9 @@ module.exports = {
   markManualAttendance,
   getMyAttendance,
   getMyAttendanceFines,
+  listOrganizationAttendanceFines,
+  waiveAttendanceFine,
+  unwaiveAttendanceFine,
   getEventAttendance,
   configureAttendanceFine,
   finalizeEventAttendanceFines,

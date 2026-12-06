@@ -6,8 +6,8 @@ const STATUS_STYLES = {
 };
 
 const STATUS_LABELS = {
-  PENDING_MANUAL_REVIEW: "Pending verification",
-  PENDING_VERIFICATION: "Pending verification",
+  PENDING_MANUAL_REVIEW: "Pending",
+  PENDING_VERIFICATION: "Pending",
   VERIFIED: "Verified",
   FAILED: "Failed",
 };

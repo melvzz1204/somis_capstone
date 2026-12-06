@@ -9,6 +9,8 @@ import { Html5Qrcode } from "html5-qrcode";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   FileImage,
   LoaderCircle,
@@ -18,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import API from "../../api/axios";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import {
   formatCountdown,
   getEventLifecycle,
@@ -34,6 +37,14 @@ import LogoutButton from "../logoutButton";
 import MobileTabBar from "../mobileTabBar";
 import NavCountBadge from "../navCountBadge";
 import StudentPaymentTracker from "./StudentPaymentTracker";
+import DueDateNotice from "./dueDateNotice";
+import StudentAttendanceFinesModal from "./studentAttendanceFinesModal";
+import StudentAttendanceTable from "./studentAttendanceTable";
+import StudentEventAttendanceModal from "./studentEventAttendanceModal";
+import { useUnreadMeetings } from "../../util/useUnreadMeetings";
+import {
+  paymentCoversFee,
+} from "../../util/paymentAllocations";
 import DigitalClearance from "./DigitalClearance";
 import MeetingList from "./meetingList";
 import MemberAvatar from "./memberAvatar";
@@ -63,6 +74,15 @@ const formatDate = (dateString) => {
     year: "numeric",
   });
 };
+
+// The Member Portal must only ever show adviser-approved dues. The API filters
+// these already, but keep a defensive client-side guard so a stale or
+// org-scoped response can never leak a pending collection into a member's
+// payable list.
+const getVisibleMemberFees = (feeList) =>
+  (Array.isArray(feeList) ? feeList : []).filter(
+    (fee) => !fee?.approvalStatus || fee.approvalStatus === "approved",
+  );
 
 // Helper: checks whether two datetimes fall on the same calendar day.
 const isSameCalendarDay = (startDateTime, endDateTime) => {
@@ -111,7 +131,7 @@ const formatEventDateSpan = (
     day: "numeric",
     year: "numeric",
   });
-  return `${startText} – ${endText}`;
+  return `${startText} - ${endText}`;
 };
 
 // Helper: full event schedule for the details modal. Same-day events keep a
@@ -129,12 +149,12 @@ const formatEventSchedule = (startDateTime, endDateTime) => {
 
   const end = new Date(endDateTime);
   if (isSameCalendarDay(startDateTime, endDateTime)) {
-    return `${startText} – ${end.toLocaleTimeString("en-PH", {
+    return `${startText} - ${end.toLocaleTimeString("en-PH", {
       hour: "numeric",
       minute: "2-digit",
     })}`;
   }
-  return `${startText} – ${end.toLocaleString("en-PH", {
+  return `${startText} - ${end.toLocaleString("en-PH", {
     dateStyle: "medium",
     timeStyle: "short",
   })}`;
@@ -523,6 +543,13 @@ export default function StudentDashboard({ user: propsUser }) {
   const [isSavingAccount, setIsSavingAccount] = useState(false);
 
   const [activeTab, setActiveTab] = useState("overview");
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "meetings") markAllViewed();
+  };
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [organization, setOrganization] = useState(null);
@@ -535,6 +562,7 @@ export default function StudentDashboard({ user: propsUser }) {
   const [fees, setFees] = useState([]);
   const [attendanceFines, setAttendanceFines] = useState([]);
   const [attendanceFineTotal, setAttendanceFineTotal] = useState(0);
+  const [attendanceFineError, setAttendanceFineError] = useState("");
   const [feeError, setFeeError] = useState("");
   const [clearanceFees, setClearanceFees] = useState([]);
   const [clearanceFeeError, setClearanceFeeError] = useState("");
@@ -550,7 +578,21 @@ export default function StudentDashboard({ user: propsUser }) {
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("GCASH");
   const [selectedFee, setSelectedFee] = useState(null);
+  const [bulkPaymentGroup, setBulkPaymentGroup] = useState(null);
+  const [bulkSelectedFeeIds, setBulkSelectedFeeIds] = useState([]);
+  const [bulkReferenceNumber, setBulkReferenceNumber] = useState("");
+  const [bulkReceiptMetadata, setBulkReceiptMetadata] = useState(null);
+  const [bulkReceiptPreview, setBulkReceiptPreview] = useState("");
+  const [bulkReceiptFileName, setBulkReceiptFileName] = useState("");
+  const [bulkIsParsingReceipt, setBulkIsParsingReceipt] = useState(false);
+  const [bulkReceiptProgress, setBulkReceiptProgress] = useState(0);
+  const [bulkIsSubmitting, setBulkIsSubmitting] = useState(false);
+  const [bulkPaymentError, setBulkPaymentError] = useState("");
+  const bulkReceiptInputRef = useRef(null);
   const [selectedEvent, setSelectedEvent] = useState(null);
+  const [isAttendanceFinesOpen, setIsAttendanceFinesOpen] = useState(false);
+  const [showDues, setShowDues] = useState(false);
+  const [attendanceSummary, setAttendanceSummary] = useState(null);
   const [selectedAnnouncement, setSelectedAnnouncement] = useState(null);
   const [upcomingEvents, setUpcomingEvents] = useState([]);
   const [meetings, setMeetings] = useState([]);
@@ -607,7 +649,7 @@ export default function StudentDashboard({ user: propsUser }) {
         ]);
         if (!mounted) return;
         if (feeResult.status === "fulfilled") {
-          setFees(feeResult.value.data || []);
+          setFees(getVisibleMemberFees(feeResult.value.data));
         }
         if (paymentResult.status === "fulfilled") {
           setPayments(paymentResult.value.data || []);
@@ -680,11 +722,13 @@ export default function StudentDashboard({ user: propsUser }) {
             API.get("/meetings"),
             API.get("/announcements"),
             API.get("/events/attendance/mine"),
-            API.get("/events/attendance/fines/mine"),
+            API.get("/events/attendance/fines/mine", {
+              params: { includeWaived: "true" },
+            }),
           ]);
 
           if (feeResult.status === "fulfilled") {
-            setFees(feeResult.value.data || []);
+            setFees(getVisibleMemberFees(feeResult.value.data));
             setFeeError("");
           } else {
             console.error(
@@ -771,13 +815,19 @@ export default function StudentDashboard({ user: propsUser }) {
           if (finesResult.status === "fulfilled") {
             setAttendanceFines(finesResult.value.data || []);
             setAttendanceFineTotal(Number(finesResult.value.total || 0));
+            setAttendanceFineError("");
           } else {
             setAttendanceFines([]);
             setAttendanceFineTotal(0);
+            setAttendanceFineError(
+              finesResult.reason?.message ||
+                "Unable to load attendance fines.",
+            );
           }
         } else {
           setAttendanceFines([]);
           setAttendanceFineTotal(0);
+          setAttendanceFineError("");
           setFees([]);
           setClearanceFees([]);
           setPayments([]);
@@ -802,6 +852,77 @@ export default function StudentDashboard({ user: propsUser }) {
 
     return () => window.clearTimeout(request);
   }, [currentUser?._id]);
+
+  const refreshStudentData = useCallback(async () => {
+    const [
+      feeResult,
+      paymentResult,
+      eventResult,
+      meetingResult,
+      announcementResult,
+      finesResult,
+    ] = await Promise.allSettled([
+      API.get("/fees", { params: { memberView: "true" } }),
+      API.get("/payments/mine"),
+      API.get("/events"),
+      API.get("/meetings"),
+      API.get("/announcements"),
+      API.get("/events/attendance/fines/mine", {
+        params: { includeWaived: "true" },
+      }),
+    ]);
+
+    if (feeResult.status === "fulfilled") {
+      setFees(getVisibleMemberFees(feeResult.value.data));
+    }
+    if (paymentResult.status === "fulfilled") {
+      setPayments(paymentResult.value.data || []);
+    }
+    if (eventResult.status === "fulfilled") {
+      setUpcomingEvents(eventResult.value.data || []);
+    }
+    if (meetingResult.status === "fulfilled") {
+      setMeetings(meetingResult.value.data || []);
+    }
+    if (announcementResult.status === "fulfilled") {
+      setAnnouncements(announcementResult.value.data || []);
+    }
+    if (finesResult.status === "fulfilled") {
+      setAttendanceFines(finesResult.value.data || []);
+      setAttendanceFineTotal(Number(finesResult.value.total || 0));
+      setAttendanceFineError("");
+    } else {
+      setAttendanceFineError(
+        finesResult.reason?.message || "Unable to load attendance fines.",
+      );
+    }
+  }, []);
+
+  const refreshAttendanceFines = useCallback(async () => {
+    const [finesResult, paymentResult] = await Promise.allSettled([
+      API.get("/events/attendance/fines/mine", {
+        params: { includeWaived: "true" },
+      }),
+      API.get("/payments/mine"),
+    ]);
+    if (finesResult.status === "fulfilled") {
+      setAttendanceFines(finesResult.value.data || []);
+      setAttendanceFineTotal(Number(finesResult.value.total || 0));
+      setAttendanceFineError("");
+    } else {
+      setAttendanceFineError(
+        finesResult.reason?.message || "Unable to load attendance fines.",
+      );
+    }
+    if (paymentResult.status === "fulfilled") {
+      setPayments(paymentResult.value.data || []);
+    }
+  }, []);
+
+  useRealtimeRefresh(
+    ["events", "meetings", "fees", "payments", "announcements"],
+    refreshStudentData,
+  );
 
   const submitAttendanceCode = async (code) => {
     if (!String(code || "").trim() || scanning) return;
@@ -1083,8 +1204,7 @@ export default function StudentDashboard({ user: propsUser }) {
         new Date(first.endDateTime).getTime(),
     );
   const visibleEvents = eventView === "archive" ? archivedEvents : activeEvents;
-  const attendedEventRecords = attendance
-    .filter((record) => record.status === "Present")
+  const attendanceRows = attendance
     .map((record) => ({
       record,
       event: trackedEvents.find(
@@ -1095,20 +1215,23 @@ export default function StudentDashboard({ user: propsUser }) {
     .filter(({ event }) => Boolean(event))
     .sort(
       (first, second) =>
-        new Date(second.record.presentAt || second.record.updatedAt).getTime() -
-        new Date(first.record.presentAt || first.record.updatedAt).getTime(),
+        new Date(second.event.startDateTime || 0).getTime() -
+        new Date(first.event.startDateTime || 0).getTime(),
     );
+  const unpaidAttendanceFines = attendanceFines.filter(
+    (fine) => fine.status === "UNPAID",
+  );
+  const pendingAttendanceFineIds = new Set();
+  payments.forEach((payment) => {
+    if (payment.status !== "PENDING_MANUAL_REVIEW") return;
+    (payment.fineAllocations || []).forEach((allocation) => {
+      const fineId = String(allocation?.fine?._id || allocation?.fine || "");
+      if (fineId) pendingAttendanceFineIds.add(fineId);
+    });
+  });
   const activeEventCount = activeEvents.filter((event) =>
     ["Upcoming", "Ongoing"].includes(event.lifecycle.status),
   ).length;
-  const upcomingMeetingCount = meetings.filter((meeting) => {
-    const end = new Date(meeting.endDateTime).getTime();
-    // Unopened, still-attendable meetings drive the notification badge. The
-    // badge clears the moment the member opens the meeting details.
-    return (
-      !meeting.viewed && !Number.isNaN(end) && end >= now
-    );
-  }).length;
   const handleMeetingViewed = (meetingId) =>
     setMeetings((current) =>
       current.map((meeting) =>
@@ -1162,11 +1285,211 @@ export default function StudentDashboard({ user: propsUser }) {
     organization,
     clearanceFees,
     payments,
+    activeAcademicPeriod.academicYear,
+    attendanceFines,
   );
-  const isFullyCleared = clearanceSummary.isCleared;
-  const pendingClearanceCount = clearanceSummary.requirements.filter(
-    (requirement) => !requirement.isSatisfied,
-  ).length;
+  const isFullyCleared =
+    clearanceSummary.isCleared && !attendanceFineError;
+  const pendingClearanceCount =
+    clearanceSummary.requirements.filter(
+      (requirement) => !requirement.isSatisfied,
+    ).length + (attendanceFineError ? 1 : 0);
+
+  const bulkEligibleFees = fees.filter((fee) => {
+    if (fee.status !== "active") return false;
+    if (fee.approvalStatus && fee.approvalStatus !== "approved") return false;
+    if (!(Number(fee.amount) > 0)) return false;
+    return !payments.some(
+      (payment) =>
+        ["PENDING_MANUAL_REVIEW", "VERIFIED"].includes(payment.status) &&
+        paymentCoversFee(payment, fee._id),
+    );
+  });
+
+  const buildBulkGroups = () => {
+    const groups = new Map();
+    bulkEligibleFees.forEach((fee) => {
+      const orgRef =
+        fee.org && typeof fee.org === "object" ? fee.org : organization;
+      const orgId = String(fee.org?._id || fee.org || organization?._id || "org");
+      if (!groups.has(orgId)) {
+        groups.set(orgId, {
+          id: orgId,
+          org: orgRef || organization,
+          fees: [],
+          total: 0,
+        });
+      }
+      const group = groups.get(orgId);
+      group.fees.push(fee);
+      group.total += Number(fee.amount || 0);
+    });
+    return [...groups.values()];
+  };
+  const bulkPaymentGroups = buildBulkGroups();
+
+  const bulkSelectedFees = bulkPaymentGroup
+    ? bulkPaymentGroup.fees.filter((fee) =>
+        bulkSelectedFeeIds.includes(String(fee._id)),
+      )
+    : [];
+  const bulkSelectedTotal = bulkSelectedFees.reduce(
+    (sum, fee) => sum + Number(fee.amount || 0),
+    0,
+  );
+  const allBulkFeesSelected =
+    Boolean(bulkPaymentGroup?.fees?.length) &&
+    bulkSelectedFeeIds.length === bulkPaymentGroup.fees.length;
+  const someBulkFeesSelected =
+    bulkSelectedFeeIds.length > 0 && !allBulkFeesSelected;
+  const bulkSelectAllRef = useRef(null);
+
+  useEffect(() => {
+    if (bulkSelectAllRef.current) {
+      bulkSelectAllRef.current.indeterminate = someBulkFeesSelected;
+    }
+  }, [someBulkFeesSelected]);
+
+  const resetBulkReceiptFields = () => {
+    setBulkReferenceNumber("");
+    setBulkReceiptMetadata(null);
+    setBulkReceiptPreview("");
+    setBulkReceiptFileName("");
+    setBulkReceiptProgress(0);
+    setBulkPaymentError("");
+    if (bulkReceiptInputRef.current) {
+      bulkReceiptInputRef.current.value = "";
+    }
+  };
+
+  const resetBulkPaymentDialog = () => {
+    setBulkPaymentGroup(null);
+    setBulkSelectedFeeIds([]);
+    resetBulkReceiptFields();
+    setBulkIsParsingReceipt(false);
+    setBulkIsSubmitting(false);
+  };
+
+  const openBulkPayment = (group) => {
+    resetBulkPaymentDialog();
+    setBulkPaymentGroup(group);
+    setBulkSelectedFeeIds(group.fees.map((fee) => String(fee._id)));
+  };
+
+  const toggleBulkFee = (feeId) => {
+    const id = String(feeId);
+    setBulkSelectedFeeIds((current) =>
+      current.includes(id)
+        ? current.filter((value) => value !== id)
+        : [...current, id],
+    );
+    resetBulkReceiptFields();
+  };
+
+  const toggleAllBulkFees = () => {
+    if (!bulkPaymentGroup) return;
+    const allIds = bulkPaymentGroup.fees.map((fee) => String(fee._id));
+    setBulkSelectedFeeIds(
+      bulkSelectedFeeIds.length === allIds.length ? [] : allIds,
+    );
+    resetBulkReceiptFields();
+  };
+
+  const parseBulkReceipt = async (file) => {
+    setBulkPaymentError("");
+    setBulkReferenceNumber("");
+    setBulkReceiptMetadata(null);
+    setBulkReceiptProgress(0);
+
+    if (!bulkSelectedFees.length) {
+      setBulkPaymentError("Select at least one dues collection first.");
+      return;
+    }
+
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setBulkPaymentError("Choose a JPEG, PNG, or WebP GCash receipt image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setBulkPaymentError("The receipt image must not exceed 5 MB.");
+      return;
+    }
+
+    setBulkReceiptFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => setBulkReceiptPreview(String(reader.result || ""));
+    reader.readAsDataURL(file);
+
+    const formData = new FormData();
+    formData.append("receipt", file);
+    formData.append("claimedAmount", String(bulkSelectedTotal));
+    formData.append("parseOnly", "true");
+
+    setBulkIsParsingReceipt(true);
+    try {
+      const response = await API.post("/payments/upload-receipt", formData, {
+        onUploadProgress: ({ loaded, total }) => {
+          if (total) setBulkReceiptProgress(Math.round((loaded / total) * 100));
+        },
+      });
+      const extractedReference = String(response.referenceNumber || "");
+      if (!/^\d{13}$/.test(extractedReference)) {
+        throw new Error("A 13-digit reference number was not found.");
+      }
+      setBulkReferenceNumber(extractedReference);
+      setBulkReceiptMetadata(response.data);
+      setBulkReceiptProgress(100);
+    } catch (error) {
+      setBulkPaymentError(
+        error.message ||
+          "Unable to read a 13-digit reference from this receipt.",
+      );
+    } finally {
+      setBulkIsParsingReceipt(false);
+    }
+  };
+
+  const submitBulkPayment = async (event) => {
+    event.preventDefault();
+    const normalizedReference = bulkReferenceNumber.replace(/\D/g, "");
+
+    if (
+      !bulkPaymentGroup ||
+      !bulkSelectedFees.length ||
+      !bulkReceiptMetadata ||
+      !/^\d{13}$/.test(normalizedReference)
+    ) {
+      setBulkPaymentError(
+        bulkSelectedFees.length
+          ? "Upload a receipt with a readable 13-digit GCash reference number."
+          : "Select at least one dues collection.",
+      );
+      return;
+    }
+
+    setBulkIsSubmitting(true);
+    setBulkPaymentError("");
+
+    try {
+      const response = await API.post("/payments/bulk", {
+        feeIds: bulkSelectedFees.map((fee) => fee._id),
+        referenceNumber: normalizedReference,
+        receiptImageUrl: bulkReceiptMetadata.receiptImageUrl,
+        ocrRawText: bulkReceiptMetadata.ocrRawText,
+        extractedAmount: bulkReceiptMetadata.extractedAmount,
+      });
+      setPayments((current) => [
+        response.data,
+        ...current.filter((payment) => payment._id !== response.data._id),
+      ]);
+      resetBulkPaymentDialog();
+    } catch (error) {
+      setBulkPaymentError(error.message || "Unable to submit the payment.");
+    } finally {
+      setBulkIsSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#FAFAFC] text-slate-800 font-sans flex">
@@ -1247,7 +1570,7 @@ export default function StudentDashboard({ user: propsUser }) {
             </button>
 
             <button
-              onClick={() => setActiveTab("meetings")}
+              onClick={() => selectTab("meetings")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "meetings"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1262,7 +1585,7 @@ export default function StudentDashboard({ user: propsUser }) {
                 }
               />
               <span>Meetings</span>
-              <NavCountBadge count={upcomingMeetingCount} />
+              <NavCountBadge count={unreadMeetingCount} />
             </button>
 
             <button
@@ -1364,7 +1687,7 @@ export default function StudentDashboard({ user: propsUser }) {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={[
             {
               id: "overview",
@@ -1387,7 +1710,7 @@ export default function StudentDashboard({ user: propsUser }) {
               id: "meetings",
               label: "Meetings",
               icon: <MeetingIcon />,
-              count: upcomingMeetingCount,
+              count: unreadMeetingCount,
             },
             {
               id: "fees",
@@ -1527,7 +1850,7 @@ export default function StudentDashboard({ user: propsUser }) {
                                 </span>
                               )}
                             </div>
-                            <h3 className="mt-2 text-sm font-extrabold text-slate-800">
+                            <h3 className="mt-2 text-sm font-extrabold text-slate-800 capitalize">
                               {announcement.title}
                             </h3>
                             <p className="mt-2 line-clamp-2 text-xs leading-6 text-slate-600">
@@ -1828,7 +2151,7 @@ export default function StudentDashboard({ user: propsUser }) {
                           API.get("/payments/mine", cacheBust),
                         ]).then(([feeResult, paymentResult]) => {
                           if (feeResult.status === "fulfilled") {
-                            setFees(feeResult.value.data || []);
+                            setFees(getVisibleMemberFees(feeResult.value.data));
                           }
                           if (paymentResult.status === "fulfilled") {
                             setPayments(paymentResult.value.data || []);
@@ -1846,7 +2169,7 @@ export default function StudentDashboard({ user: propsUser }) {
                   your membership.
                 </p>
                 <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
                         Attendance fines
@@ -1854,36 +2177,96 @@ export default function StudentDashboard({ user: propsUser }) {
                       <p className="mt-1 text-xs text-rose-800">
                         Unpaid fines for events you missed
                       </p>
+                      <p className="mt-1 text-[11px] font-bold text-rose-700">
+                        {unpaidAttendanceFines.length} unpaid fine
+                        {unpaidAttendanceFines.length === 1 ? "" : "s"}
+                      </p>
                     </div>
-                    <p className="text-lg font-black text-rose-800">
-                      ₱
-                      {attendanceFineTotal.toLocaleString("en-PH", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-lg font-black text-rose-800">
+                        ₱
+                        {attendanceFineTotal.toLocaleString("en-PH", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setIsAttendanceFinesOpen(true)}
+                        className="rounded-lg bg-[#4A0E17] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#601520]"
+                      >
+                        Attendance Fines
+                      </button>
+                    </div>
                   </div>
-                  {attendanceFines.length > 0 && (
-                    <div className="mt-3 space-y-2 border-t border-rose-200 pt-3">
-                      {attendanceFines.map((fine) => (
-                        <div
-                          key={fine._id}
-                          className="flex justify-between gap-3 text-xs text-rose-800"
-                        >
-                          <span>{fine.event?.title || fine.reason}</span>
-                          <strong>
-                            ₱{Number(fine.amount || 0).toFixed(2)}
-                          </strong>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
               </div>
 
               {feeError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
                   {feeError}
+                </div>
+              )}
+
+              {fees.length > 0 && (
+                <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50">
+                  <div className="p-4">
+                    {bulkPaymentGroups.length > 0 ? (
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <p className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                            Pay all outstanding
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {bulkPaymentGroups.map((group) => (
+                            <button
+                              key={group.id}
+                              type="button"
+                              onClick={() => openBulkPayment(group)}
+                              className="rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#601520]"
+                            >
+                              {bulkPaymentGroups.length > 1 && group.org?.name
+                                ? `${group.org.name}: `
+                                : "Pay all: "}
+                              ₱
+                              {group.total.toLocaleString("en-PH", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                          Dues collections
+                        </p>
+                        <p className="mt-1 text-xs font-semibold text-emerald-800">
+                          No outstanding dues. Paid and pending collections can
+                          be reviewed below.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowDues((value) => !value)}
+                    aria-expanded={showDues}
+                    className="flex w-full items-center justify-between gap-3 border-t border-emerald-200 bg-white/70 px-4 py-3 text-left text-xs font-bold text-[#4A0E17] transition-colors hover:bg-white"
+                  >
+                    <span>
+                      {showDues
+                        ? "Hide dues collections"
+                        : `Show dues collections (${fees.length})`}
+                    </span>
+                    {showDues ? (
+                      <ChevronUp className="h-4 w-4 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 shrink-0" />
+                    )}
+                  </button>
                 </div>
               )}
 
@@ -1896,13 +2279,11 @@ export default function StudentDashboard({ user: propsUser }) {
                     Your organization has not published an applicable fee yet.
                   </p>
                 </div>
-              ) : (
+              ) : showDues ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
                   {fees.map((fee) => {
-                    const feePayments = payments.filter(
-                      (payment) =>
-                        String(payment.fee?._id || payment.fee || "") ===
-                        String(fee._id),
+                    const feePayments = payments.filter((payment) =>
+                      paymentCoversFee(payment, fee._id),
                     );
                     const latestPayment = feePayments[0];
                     const canPay =
@@ -1963,6 +2344,10 @@ export default function StudentDashboard({ user: propsUser }) {
                               <span>{formatDate(fee.dueDate)}</span>
                             </span>
                           </div>
+                          <DueDateNotice
+                            fee={fee}
+                            paid={latestPayment?.status === "VERIFIED"}
+                          />
                         </div>
 
                         {/* Payment Tracker */}
@@ -1978,6 +2363,8 @@ export default function StudentDashboard({ user: propsUser }) {
                             </div>
                             <StudentPaymentTracker
                               payment={latestPayment}
+                              feeId={fee._id}
+                              feeTitle={fee.title}
                               onPaymentChange={handlePaymentChange}
                             />
                           </div>
@@ -2008,7 +2395,7 @@ export default function StudentDashboard({ user: propsUser }) {
                     );
                   })}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
           {/* TAB 4: EVENTS & ACTIVITIES */}
@@ -2065,7 +2452,7 @@ export default function StudentDashboard({ user: propsUser }) {
                     }`}
                   >
                     <ClipboardCheck className="h-3.5 w-3.5" />
-                    Attendance ({attendedEventRecords.length})
+                    Attendance ({attendanceRows.length})
                   </button>
                 </div>
               </div>
@@ -2078,7 +2465,7 @@ export default function StudentDashboard({ user: propsUser }) {
 
               {eventView === "attendance" ? (
                 <div className="space-y-5">
-                  {attendedEventRecords.length === 0 ? (
+                  {attendanceRows.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-12 text-center space-y-2">
                       <ClipboardCheck className="mx-auto h-8 w-8 text-slate-300" />
                       <p className="text-xs font-bold text-slate-700">
@@ -2091,135 +2478,10 @@ export default function StudentDashboard({ user: propsUser }) {
                       </p>
                     </div>
                   ) : (
-                    <div className="space-y-4">
-                      {attendedEventRecords.map(({ record, event }) => {
-                        const createdCheckpoints =
-                          getCreatedAttendanceCheckpoints(event);
-                        const checkpointCount = getAttendanceScanCount(
-                          record,
-                          createdCheckpoints,
-                        );
-                        const attendanceDays =
-                          groupAttendanceCheckpointsByDay(createdCheckpoints);
-
-                        return (
-                          <article
-                            key={record._id}
-                            className="overflow-hidden rounded-2xl border border-slate-200 bg-white"
-                          >
-                            <div className="flex flex-col gap-3 border-b border-slate-100 bg-slate-50/70 p-4 sm:flex-row sm:items-start sm:justify-between">
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                    Attendance verified
-                                  </span>
-                                  <span className="text-[10px] font-bold text-slate-400">
-                                    {event.category}
-                                  </span>
-                                </div>
-                                <h4 className="mt-2 text-sm font-extrabold text-[#4A0E17]">
-                                  {event.title}
-                                </h4>
-                                <p className="mt-1 text-[11px] text-slate-500">
-                                  {formatEventDateSpan(
-                                    event.startDateTime,
-                                    event.endDateTime,
-                                  )}{" "}
-                                  • {event.venue}
-                                </p>
-                              </div>
-                              {createdCheckpoints.length > 0 && (
-                                <div className="shrink-0 text-left sm:text-right">
-                                  <p className="text-lg font-extrabold text-[#4A0E17]">
-                                    {checkpointCount}/
-                                    {createdCheckpoints.length}
-                                  </p>
-                                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                                    created QR codes scanned
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-                            <div className="space-y-3 p-4">
-                              {attendanceDays.length === 0 ? (
-                                <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">
-                                  The secretary has not created attendance QR
-                                  codes for this event.
-                                </p>
-                              ) : (
-                                attendanceDays.map((day) => {
-                                  const dailyRecord = record.days?.find(
-                                    (entry) => Number(entry.day) === day.day,
-                                  );
-                                  return (
-                                    <div
-                                      key={`${record._id}-${day.day}`}
-                                      className="rounded-xl border border-slate-200 p-3"
-                                    >
-                                      <p className="mb-3 text-[10px] font-black uppercase tracking-wider text-[#7A610D]">
-                                        Day {day.day} • {formatDate(day.date)}
-                                      </p>
-                                      <div
-                                        className={`grid grid-cols-1 gap-2 ${
-                                          day.checkpoints.length > 1
-                                            ? "sm:grid-cols-2"
-                                            : ""
-                                        } ${
-                                          day.checkpoints.length > 2
-                                            ? "lg:grid-cols-4"
-                                            : ""
-                                        }`}
-                                      >
-                                        {day.checkpoints.map((checkpoint) => {
-                                          const scannedAt = dailyRecord
-                                            ? dailyRecord[checkpoint.field]
-                                            : day.day === 1
-                                              ? record[checkpoint.field]
-                                              : null;
-                                          return (
-                                            <div
-                                              key={checkpoint.key}
-                                              className={`rounded-lg border p-2.5 ${
-                                                scannedAt
-                                                  ? "border-emerald-200 bg-emerald-50"
-                                                  : "border-slate-200 bg-slate-50"
-                                              }`}
-                                            >
-                                              <p className="text-[10px] font-bold text-slate-500">
-                                                {checkpoint.label}
-                                              </p>
-                                              <p
-                                                className={`mt-1 text-xs font-extrabold ${
-                                                  scannedAt
-                                                    ? "text-emerald-800"
-                                                    : "text-slate-400"
-                                                }`}
-                                              >
-                                                {scannedAt
-                                                  ? new Date(
-                                                      scannedAt,
-                                                    ).toLocaleTimeString(
-                                                      "en-PH",
-                                                      {
-                                                        hour: "numeric",
-                                                        minute: "2-digit",
-                                                      },
-                                                    )
-                                                  : "Not scanned"}
-                                              </p>
-                                            </div>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </article>
-                        );
-                      })}
-                    </div>
+                    <StudentAttendanceTable
+                      rows={attendanceRows}
+                      onViewEvent={setAttendanceSummary}
+                    />
                   )}
                 </div>
               ) : visibleEvents.length === 0 ? (
@@ -2419,9 +2681,12 @@ export default function StudentDashboard({ user: propsUser }) {
               roster={roster}
               fees={clearanceFees}
               payments={payments}
+              attendanceFines={attendanceFines}
               academicYear={activeAcademicPeriod.academicYear}
               isLoading={isLoading}
-              feeError={clearanceFeeError}
+              feeError={[clearanceFeeError, attendanceFineError]
+                .filter(Boolean)
+                .join(" ")}
               paymentError={paymentLoadError}
               onReviewFees={() => setActiveTab("fees")}
             />
@@ -3008,6 +3273,319 @@ export default function StudentDashboard({ user: propsUser }) {
               </form>
             </div>
           </div>
+        )}
+
+        {bulkPaymentGroup && (
+          <div className="modal-backdrop">
+            <div className="modal-panel max-h-[92vh] max-w-lg overflow-y-auto p-5 sm:p-6 space-y-4">
+              <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#4A0E17]">
+                    Pay Outstanding Dues
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {bulkPaymentGroup.org?.name || "Organization"} •{" "}
+                    {bulkSelectedFeeIds.length} of{" "}
+                    {bulkPaymentGroup.fees.length} selected
+                  </p>
+                  <p className="mt-1 text-sm font-black text-[#4A0E17]">
+                    Total due: ₱
+                    {bulkSelectedTotal.toLocaleString("en-PH", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={resetBulkPaymentDialog}
+                  className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  aria-label="Close bulk payment dialog"
+                  title="Close"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <p className="text-xs font-bold text-slate-700">
+                    Select dues to pay
+                  </p>
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-[#4A0E17]">
+                    <input
+                      ref={bulkSelectAllRef}
+                      type="checkbox"
+                      checked={allBulkFeesSelected}
+                      onChange={toggleAllBulkFees}
+                      className="h-4 w-4 accent-[#4A0E17]"
+                    />
+                    {allBulkFeesSelected ? "Deselect all" : "Select all"}
+                  </label>
+                </div>
+
+                <div className="max-h-64 overflow-y-auto rounded-xl border border-slate-200">
+                  {bulkPaymentGroup.fees.map((fee) => {
+                    const feeId = String(fee._id);
+                    const selected = bulkSelectedFeeIds.includes(feeId);
+                    return (
+                      <label
+                        key={fee._id}
+                        className={`flex cursor-pointer items-center justify-between gap-3 border-b border-slate-100 px-3 py-2.5 last:border-b-0 ${
+                          selected ? "bg-white" : "bg-slate-50/70"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() => toggleBulkFee(fee._id)}
+                            className="h-4 w-4 shrink-0 accent-[#4A0E17]"
+                          />
+                          <div className="min-w-0">
+                            <p
+                              className={`truncate text-xs font-bold ${
+                                selected ? "text-slate-800" : "text-slate-500"
+                              }`}
+                            >
+                              {fee.title}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              {[fee.academicYear, fee.semester]
+                                .filter(Boolean)
+                                .join(" • ")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 text-xs font-black ${
+                            selected ? "text-slate-800" : "text-slate-400"
+                          }`}
+                        >
+                          ₱
+                          {Number(fee.amount || 0).toLocaleString("en-PH", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {bulkSelectedFeeIds.length === 0 && (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                    Select at least one dues collection.
+                  </p>
+                )}
+              </div>
+
+              <form onSubmit={submitBulkPayment} className="space-y-4">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  Cash payments are recorded per collection by the treasurer.
+                  This option uses one GCash receipt for the selected dues.
+                </div>
+
+                {(bulkPaymentGroup.org?.gcashNumber ||
+                  bulkPaymentGroup.org?.paymayaNumber ||
+                  bulkPaymentGroup.org?.gcashQrImage) && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                    <p className="font-bold">Send your payment here:</p>
+                    <div className="mt-2 flex items-center gap-3">
+                      {bulkPaymentGroup.org?.gcashQrImage && (
+                        <img
+                          src={bulkPaymentGroup.org.gcashQrImage}
+                          alt="GCash QR code"
+                          className="h-24 w-24 shrink-0 rounded-lg border border-emerald-200 bg-white object-contain"
+                        />
+                      )}
+                      <div className="space-y-1 font-semibold">
+                        {bulkPaymentGroup.org?.gcashNumber && (
+                          <p>GCash: {bulkPaymentGroup.org.gcashNumber}</p>
+                        )}
+                        {bulkPaymentGroup.org?.paymayaNumber && (
+                          <p>PayMaya: {bulkPaymentGroup.org.paymayaNumber}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {bulkPaymentError && (
+                  <div
+                    className="flex items-start gap-2 border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800"
+                    role="alert"
+                    aria-live="assertive"
+                  >
+                    <AlertCircle
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{bulkPaymentError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="bulk-gcash-receipt"
+                    className="mb-1.5 block text-xs font-bold text-slate-700"
+                  >
+                    GCash receipt image
+                  </label>
+                  <label
+                    htmlFor="bulk-gcash-receipt"
+                    className={`flex min-h-32 cursor-pointer flex-col items-center justify-center border-2 border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-center hover:border-[#4A0E17] hover:bg-rose-50 ${
+                      bulkSelectedFeeIds.length === 0
+                        ? "pointer-events-none opacity-50"
+                        : ""
+                    }`}
+                  >
+                    <UploadCloud
+                      className="h-6 w-6 text-[#4A0E17]"
+                      aria-hidden="true"
+                    />
+                    <span className="mt-2 text-xs font-bold text-slate-800">
+                      {bulkReceiptFileName || "Choose GCash receipt image"}
+                    </span>
+                    <span className="mt-1 text-[11px] text-slate-500">
+                      JPEG, PNG, or WebP up to 5 MB
+                    </span>
+                  </label>
+                  <input
+                    id="bulk-gcash-receipt"
+                    ref={bulkReceiptInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) =>
+                      parseBulkReceipt(event.target.files?.[0])
+                    }
+                    disabled={
+                      bulkIsParsingReceipt ||
+                      bulkIsSubmitting ||
+                      bulkSelectedFeeIds.length === 0
+                    }
+                    className="sr-only"
+                  />
+                </div>
+
+                {bulkReceiptPreview && (
+                  <div className="flex items-center gap-3 border border-slate-200 bg-slate-50 p-2.5">
+                    <img
+                      src={bulkReceiptPreview}
+                      alt="Selected GCash receipt preview"
+                      className="h-20 w-16 shrink-0 border border-slate-200 bg-white object-contain"
+                    />
+                    <FileImage
+                      className="h-4 w-4 shrink-0 text-slate-500"
+                      aria-hidden="true"
+                    />
+                    <p className="min-w-0 flex-1 truncate text-xs font-bold text-slate-700">
+                      {bulkReceiptFileName}
+                    </p>
+                  </div>
+                )}
+
+                {bulkIsParsingReceipt && (
+                  <div className="space-y-2" role="status">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                      <span className="flex items-center gap-2">
+                        <LoaderCircle
+                          className="h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                        {bulkReceiptProgress === 100
+                          ? "Reading receipt"
+                          : "Uploading receipt"}
+                      </span>
+                      <span>{bulkReceiptProgress}%</span>
+                    </div>
+                    <div className="h-2 overflow-hidden bg-slate-200">
+                      <div
+                        className="h-full bg-[#4A0E17] transition-[width]"
+                        style={{ width: `${bulkReceiptProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="bulk-gcash-reference"
+                    className="mb-1 block text-xs font-bold text-slate-700"
+                  >
+                    13-digit GCash reference number
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="bulk-gcash-reference"
+                      type="text"
+                      value={bulkReferenceNumber}
+                      readOnly
+                      placeholder="Upload receipt to extract reference"
+                      className="w-full border border-slate-200 bg-slate-50 px-3 py-2.5 pr-10 font-mono text-sm font-bold text-slate-800 outline-none"
+                    />
+                    {bulkReferenceNumber && (
+                      <CheckCircle2
+                        className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {bulkReferenceNumber && (
+                  <div className="border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+                    Reference extracted successfully. Review it, then submit
+                    the bulk payment.
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                  <button
+                    type="button"
+                    onClick={resetBulkPaymentDialog}
+                    className="border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      bulkIsSubmitting ||
+                      bulkIsParsingReceipt ||
+                      bulkSelectedFeeIds.length === 0 ||
+                      !bulkReceiptMetadata ||
+                      !/^\d{13}$/.test(bulkReferenceNumber)
+                    }
+                    className="bg-[#4A0E17] px-4 py-2 text-xs font-bold text-white hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {bulkIsSubmitting
+                      ? "Submitting..."
+                      : "Submit bulk payment"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {isAttendanceFinesOpen && (
+          <StudentAttendanceFinesModal
+            isOpen={isAttendanceFinesOpen}
+            initialFines={attendanceFines}
+            attendanceRows={attendanceRows}
+            pendingFineIds={[...pendingAttendanceFineIds]}
+            organization={organization}
+            onViewEvent={setAttendanceSummary}
+            onPaid={refreshAttendanceFines}
+            onClose={() => setIsAttendanceFinesOpen(false)}
+          />
+        )}
+
+        {attendanceSummary && (
+          <StudentEventAttendanceModal
+            summary={attendanceSummary}
+            onClose={() => setAttendanceSummary(null)}
+          />
         )}
       </div>
     </div>

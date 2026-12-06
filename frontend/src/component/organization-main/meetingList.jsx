@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import {
   PAST,
   UPCOMING,
@@ -44,7 +45,7 @@ function MeetingDetailModal({
             <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#D4AF37]">
               Organization Meeting
             </p>
-            <h3 className="mt-1 truncate text-base font-extrabold text-white">
+            <h3 className="mt-1 truncate text-base font-extrabold text-white capitalize">
               {meeting.title}
             </h3>
           </div>
@@ -86,7 +87,7 @@ function MeetingDetailModal({
                 Schedule
               </p>
               <p className="mt-1 text-xs font-semibold text-slate-700">
-                📅 {formatDateTime(meeting.startDateTime)} –{" "}
+                📅 {formatDateTime(meeting.startDateTime)} -{" "}
                 {formatDateTime(meeting.endDateTime)}
               </p>
             </div>
@@ -161,7 +162,7 @@ function MeetingDetailModal({
                   : "bg-emerald-600 text-white hover:bg-emerald-700"
               }`}
             >
-              {joinBusy ? "Saving..." : joined ? "✓ Joined — tap to leave" : "Join this meeting"}
+              {joinBusy ? "Saving..." : joined ? "✓ Joined, tap to leave" : "Join this meeting"}
             </button>
           )}
           <button
@@ -208,7 +209,7 @@ function MeetingCard({
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h5 className="text-sm font-extrabold text-[#4A0E17]">
+            <h5 className="text-sm font-extrabold text-[#4A0E17] capitalize">
               {meeting.title}
             </h5>
             {isNew && (
@@ -248,7 +249,7 @@ function MeetingCard({
             )}
           </div>
           <p className="mt-2 text-xs font-semibold text-slate-700">
-            📅 {formatDateTime(meeting.startDateTime)} –{" "}
+            📅 {formatDateTime(meeting.startDateTime)} -{" "}
             {formatDateTime(meeting.endDateTime)}
           </p>
           <p className="mt-1 text-xs text-slate-600">📍 {meeting.venue}</p>
@@ -315,27 +316,28 @@ export default function MeetingList({
     return () => window.clearInterval(timer);
   }, []);
 
+  const loadMeetings = useCallback(async () => {
+    if (!shouldFetch) return;
+    try {
+      const response = await API.get("/meetings");
+      setFetchedMeetings(response?.data || []);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message || "Unable to load meetings.");
+    } finally {
+      setIsFetching(false);
+    }
+  }, [shouldFetch]);
+
   useEffect(() => {
     if (!shouldFetch) return undefined;
-    let mounted = true;
-    const request = window.setTimeout(async () => {
-      try {
-        const response = await API.get("/meetings");
-        if (!mounted) return;
-        setFetchedMeetings(response?.data || []);
-        setError("");
-      } catch (requestError) {
-        if (mounted)
-          setError(requestError.message || "Unable to load meetings.");
-      } finally {
-        if (mounted) setIsFetching(false);
-      }
+    const request = window.setTimeout(() => {
+      loadMeetings();
     }, 0);
-    return () => {
-      mounted = false;
-      window.clearTimeout(request);
-    };
-  }, [shouldFetch]);
+    return () => window.clearTimeout(request);
+  }, [shouldFetch, loadMeetings]);
+
+  useRealtimeRefresh(["meetings"], loadMeetings);
 
   const meetings =
     providedMeetings !== undefined ? providedMeetings : fetchedMeetings;

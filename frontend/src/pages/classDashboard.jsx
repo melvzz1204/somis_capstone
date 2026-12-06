@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
 import LogoutButton from "../component/logoutButton";
 import MobileTabBar from "../component/mobileTabBar";
 import OrganizationMembers from "../component/organization-main/organizationMembers";
@@ -125,8 +126,19 @@ export default function ClassDashboard() {
     };
   }, [user]);
 
-  if (!user) return null;
+  const refreshRoster = useCallback(async () => {
+    try {
+      const response = await API.get("/orgmembers");
+      const list = Array.isArray(response) ? response : response?.data || [];
+      setRoster(list);
+    } catch {
+      // A background refresh must not interrupt the current view.
+    }
+  }, []);
 
+  useRealtimeRefresh(["orgmembers", "organizations"], refreshRoster);
+
+  if (!user) return null;
   const organization =
     typeof user.organization === "object" ? user.organization : null;
   // Every student in the class counts, including the president and treasurer.

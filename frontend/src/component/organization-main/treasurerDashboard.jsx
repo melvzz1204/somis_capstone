@@ -1,10 +1,18 @@
 import { useState, useEffect } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { capitalizeTitle } from "../../util/textFormat";
+import { formatPeso } from "../../util/formatCurrency";
+import { confirmDialog } from "../confirmModal";
 import LogoutButton from "../logoutButton";
 import NavCountBadge from "../navCountBadge";
 import MobileTabBar from "../mobileTabBar";
 import FeeModal from "./feesModal";
+import DuesRejectionModal from "./duesRejectionModal";
+import DuesMasterListModal from "./duesMasterListModal";
+import DueDateNotice from "./dueDateNotice";
+import { getDuesApprovalState } from "../../util/feeApproval";
 import StatementUploadModal from "./StatementUploadModal";
 import TreasurerPaymentAudit from "./TreasurerPaymentAudit";
 import {
@@ -20,6 +28,7 @@ import OrganizationDocumentWorkspace from "./organizationDocumentWorkspace";
 import MeetingList from "./meetingList";
 import EWalletSettings from "./eWalletSettings";
 import { useUnreadMeetings } from "../../util/useUnreadMeetings";
+import { useNotificationBadges } from "../../util/useNotificationBadges";
 
 const formatDate = (dateString) => {
   if (!dateString) return "N/A";
@@ -55,6 +64,90 @@ const formatPostedDateTime = (dateString) => {
     second: "2-digit",
     hour12: true,
   });
+};
+
+const formatDateTimeShort = (dateString) => {
+  if (!dateString) return "Recorded time unavailable";
+
+  const dateObj = new Date(dateString);
+  if (Number.isNaN(dateObj.getTime())) return "Recorded time unavailable";
+
+  return dateObj.toLocaleString("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+};
+
+const formatAmountInput = (value) => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+
+  let cleaned = raw.replace(/,/g, "").replace(/[^\d.]/g, "");
+  if (!cleaned) return "";
+
+  const firstDot = cleaned.indexOf(".");
+  if (firstDot !== -1) {
+    cleaned =
+      cleaned.slice(0, firstDot + 1) +
+      cleaned.slice(firstDot + 1).replace(/\./g, "");
+  }
+  if (cleaned.startsWith(".")) cleaned = `0${cleaned}`;
+
+  const [integerRaw, decimalRaw] = cleaned.split(".");
+  const integerPart =
+    (integerRaw || "0").replace(/^0+(?=\d)/, "") || "0";
+  const formattedInteger = integerPart.replace(
+    /\B(?=(\d{3})+(?!\d))/g,
+    ",",
+  );
+
+  return decimalRaw === undefined
+    ? formattedInteger
+    : `${formattedInteger}.${decimalRaw.slice(0, 2)}`;
+};
+
+const parseAmountInput = (value) =>
+  Number(String(value ?? "").replace(/,/g, "")) || 0;
+
+const getRepaymentMaxAmount = (borrowing, editing) => {
+  if (!borrowing) return 0;
+  const principal = Number(borrowing.principal || 0);
+  const repaid = Number(borrowing.amountRepaid || 0);
+  const oldAmount = Number(editing?.amount || 0);
+  const max = editing
+    ? principal - (repaid - oldAmount)
+    : principal - repaid;
+  return Math.max(0, Math.round(max * 100) / 100);
+};
+
+const createEmptyExpenseForm = () => ({
+  title: "",
+  type: "expense",
+  category: "Events & Logistics",
+  amount: "",
+  fundingFeeId: "",
+  fundingBorrowingId: "",
+  date: new Date().toISOString().split("T")[0],
+  reference: "",
+  receipt: null,
+});
+
+const getBorrowingPurpose = (borrowing) =>
+  borrowing?.resolution?.activityProposal?.duesCollectionTitle ||
+  borrowing?.resolution?.activityProposal?.proposalTitle ||
+  borrowing?.resolution?.title ||
+  "Organization funds";
+
+const getBorrowingActivity = (borrowing) => {
+  const activity =
+    borrowing?.resolution?.activityProposal?.proposalTitle || "";
+  if (!activity) return "";
+  return activity === getBorrowingPurpose(borrowing) ? "" : activity;
 };
 
 // --- INLINE SVG ICON COMPONENTS ---
@@ -192,6 +285,8 @@ const FileTextIcon = ({ className = "w-4 h-4" }) => (
 );
 
 // Dynamic Budget Allocation Limits
+const EXPENSE_PAGE_SIZE = 10;
+
 const BUDGET_LIMITS = {
   "Events & Logistics": 15000,
   "Operational Supplies": 5000,
@@ -210,15 +305,9 @@ function FeeCard({
   handleRestoreFee,
   handleDeleteFee,
   readOnly = false,
+  onViewRejection,
 }) {
-  const approvalLabel =
-    fee.approvalStatus === "approved"
-      ? "Adviser Approved"
-      : fee.approvalStatus === "rejected"
-        ? "Adviser Rejected"
-        : fee.approvalStatus === "pending_adviser" || !fee.approvalStatus
-          ? "Pending Adviser Approval"
-          : fee.approvalStatus;
+  const approval = getDuesApprovalState(fee);
   // Unique per rendered card: falls back to the list position when an id is
   // missing, so toggles never leak across cards.
   const cardFeeId =
@@ -252,7 +341,7 @@ function FeeCard({
                 aria-label={`Select ${fee.title || "archived collection"}`}
               />
             )}
-            <h4 className="font-bold text-[#4A0E17] text-sm leading-snug">
+            <h4 className="font-bold text-[#4A0E17] text-sm leading-snug capitalize">
               {fee.title}
             </h4>
           </div>
@@ -280,17 +369,24 @@ function FeeCard({
                   : "Expired"}
             </span>
             <span
-              className={`text-[10px] font-bold px-2 py-1 rounded-lg border ${
-                fee.approvalStatus === "approved" || !fee.approvalStatus
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : fee.approvalStatus === "rejected"
-                    ? "bg-rose-50 text-rose-700 border-rose-200"
-                    : "bg-amber-50 text-amber-800 border-amber-200"
-              }`}
+              className={`text-[10px] font-bold px-2 py-1 rounded-lg border ${approval.className}`}
             >
-              {approvalLabel}
+              {approval.label}
             </span>
+            {approval.isRejected && approval.hasComment && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onViewRejection?.(fee);
+                }}
+                className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-50"
+              >
+                View comment
+              </button>
+            )}
           </div>
+          <DueDateNotice fee={fee} />
         </div>
 
         {fee.description && (
@@ -479,43 +575,64 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   const [activeTab, setActiveTab] = useState("overview");
 
   // New-meeting notification badge; clears when the meeting is opened.
-  const { unreadCount: unreadMeetingCount } = useUnreadMeetings();
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "meetings") markAllViewed();
+    if (tab === "fees") markNotificationsSeen("dues");
+    if (tab === "annual-report") markNotificationsSeen("annualReport");
+    if (tab === "activity-plan") markNotificationsSeen("activityPlan");
+  };
 
   // Modals & Form State
   const [isTransactionModalOpen, setIsTransactionModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
   const [isFeeModalOpen, setIsFeeModalOpen] = useState(false);
   const [editingFee, setEditingFee] = useState(null);
+  const [rejectionFee, setRejectionFee] = useState(null);
+  const [isMasterListOpen, setIsMasterListOpen] = useState(false);
   const [selectedFee, setSelectedFee] = useState(null);
+  const [selectedFeeMemberFilter, setSelectedFeeMemberFilter] = useState("all");
+  const [selectedFeeMemberSearch, setSelectedFeeMemberSearch] = useState("");
   const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [isCashPaymentModalOpen, setIsCashPaymentModalOpen] = useState(false);
   const [statementModalKey, setStatementModalKey] = useState(0);
   const [paymentAuditKey, setPaymentAuditKey] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [reviewingTransactionId, setReviewingTransactionId] = useState("");
-  const [isRefreshingCollections, setIsRefreshingCollections] = useState(false);
   const [isEWalletModalOpen, setIsEWalletModalOpen] = useState(false);
+  const [repaymentBorrowing, setRepaymentBorrowing] = useState(null);
+  const [repaymentEditing, setRepaymentEditing] = useState(null);
+  const [repaymentForm, setRepaymentForm] = useState({
+    amount: "",
+    notes: "",
+  });
+  const [isRecordingRepayment, setIsRecordingRepayment] = useState(false);
+  // Stable clock captured once per mount so due-date badges stay pure in render.
+  const [dashboardNow] = useState(() => Date.now());
 
   // Dynamic Data States
   const [transactions, setTransactions] = useState([]);
+  const [borrowings, setBorrowings] = useState([]);
   const [feeDrives, setFeeDrives] = useState([]);
   const [selectedArchivedFeeIds, setSelectedArchivedFeeIds] = useState([]);
   const [expandedFeeIds, setExpandedFeeIds] = useState(() => new Set());
   const [feeView, setFeeView] = useState("active");
   const [organizationRoster, setOrganizationRoster] = useState([]);
-  const [filterType, setFilterType] = useState("income");
   const [searchQuery, setSearchQuery] = useState("");
+  const [expenseStatusFilter, setExpenseStatusFilter] = useState("ALL");
+  const [expenseSourceFilter, setExpenseSourceFilter] = useState("ALL");
+  const [expenseDateFrom, setExpenseDateFrom] = useState("");
+  const [expenseDateTo, setExpenseDateTo] = useState("");
+  const [expensePage, setExpensePage] = useState(1);
+  const [ledgerView, setLedgerView] = useState("expenses");
 
-  const [transactionForm, setTransactionForm] = useState({
-    title: "",
-    type: "expense",
-    category: "Events & Logistics",
-    amount: "",
-    feeId: "",
-    fundingFeeId: "",
-    date: new Date().toISOString().split("T")[0],
-    reference: "",
-    receipt: null,
-  });
+  const [transactionForm, setTransactionForm] = useState(
+    createEmptyExpenseForm,
+  );
 
   // Load the server-resolved academic period first so the portal does not use
   // stale organization props after OVPSAS changes the global period.
@@ -540,11 +657,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     const fetchTreasuryData = async () => {
       setTransactions([]);
       setFeeDrives([]);
-      const [transactionsResult, feesResult, rosterResult] =
+      const [transactionsResult, feesResult, rosterResult, borrowingsResult] =
         await Promise.allSettled([
           API.get(orgId ? `/transactions?org=${orgId}` : "/transactions"),
           API.get("/fees", { params: { includeArchived: "true" } }),
           API.get("/orgmembers"),
+          API.get("/borrowings"),
         ]);
 
       if (!isActive) return;
@@ -578,6 +696,17 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
         );
         setOrganizationRoster([]);
       }
+
+      if (borrowingsResult.status === "fulfilled") {
+        const data = borrowingsResult.value.data || [];
+        setBorrowings(Array.isArray(data) ? data : []);
+      } else {
+        console.error(
+          "Failed to fetch fund borrowings:",
+          borrowingsResult.reason,
+        );
+        setBorrowings([]);
+      }
     };
 
     fetchTreasuryData();
@@ -591,6 +720,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     setIsFeeModalOpen(false);
     setEditingFee(null);
     setActiveTab("fees");
+  };
+
+  const openFeeLedger = (fee) => {
+    setSelectedFee(fee);
+    setSelectedFeeMemberFilter("all");
+    setSelectedFeeMemberSearch("");
   };
 
   const openEditFeeModal = (fee) => {
@@ -619,6 +754,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
       );
       setFeeView("archived");
       showToast("Dues Collection moved to Archive.", "success");
+      refreshFeeDrives();
     } catch (error) {
       showToast(error.message || "Failed to archive Dues Collection.", "error");
     }
@@ -637,6 +773,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
       );
       setFeeView("active");
       showToast("Dues Collection restored.", "success");
+      refreshFeeDrives();
     } catch (error) {
       showToast(error.message || "Failed to restore Dues Collection.", "error");
     }
@@ -646,13 +783,16 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     fee,
     { confirm = true, notify = true } = {},
   ) => {
-    if (
-      confirm &&
-      !window.confirm(
-        "Permanently delete this archived collection and its linked payment records?",
-      )
-    )
-      return false;
+    if (confirm) {
+      const confirmed = await confirmDialog({
+        title: "Delete archived collection?",
+        message:
+          "Permanently delete this archived collection and its linked payment records?",
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!confirmed) return false;
+    }
     try {
       await API.delete(`/fees/${fee._id}`);
       setFeeDrives((previous) =>
@@ -698,66 +838,45 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
   const visibleFeeDrives =
     feeView === "archived" ? archivedFeeDrives : activeFeeDrives;
-  const selectedIncomeFee = activeFeeDrives.find(
-    (fee) => fee._id === transactionForm.feeId,
-  );
-  const selectedFeePostedIncome = transactions
-    .filter(
-      (entry) =>
-        entry.type === "income" &&
-        String(entry.fee?._id || entry.fee || "") === transactionForm.feeId,
-    )
-    .reduce((total, entry) => total + Number(entry.amount || 0), 0);
-  const selectedFeeAvailableIncome = Math.max(
-    0,
-    Number(selectedIncomeFee?.collectedAmount || 0) - selectedFeePostedIncome,
-  );
-  const incomeTargetMemberCount = Math.max(
-    0,
-    Number(
-      selectedIncomeFee?.targetMemberCount ||
-        selectedIncomeFee?.targetMembers?.length ||
-        0,
-    ),
-  );
-  const incomePaidMemberCount = Math.max(
-    0,
-    Math.min(
-      incomeTargetMemberCount,
-      Number(selectedIncomeFee?.paidMemberCount || 0),
-    ),
-  );
-  const incomePendingMemberCount = Math.max(
-    0,
-    Number(selectedIncomeFee?.pendingMemberCount || 0),
-  );
-  const incomeNotVerifiedMemberCount = Math.max(
-    0,
-    incomeTargetMemberCount - incomePaidMemberCount,
-  );
-  const incomeCollectionPercentage =
-    incomeTargetMemberCount > 0
-      ? Math.min(
-          100,
-          Math.round((incomePaidMemberCount / incomeTargetMemberCount) * 100),
-        )
-      : 0;
-  const isIncomeCollectionComplete =
-    incomeTargetMemberCount > 0 &&
-    incomePaidMemberCount === incomeTargetMemberCount;
-
-  const refreshFeeDrives = async ({
-    syncIncomeEntry = false,
-    notify = false,
-  } = {}) => {
-    if (syncIncomeEntry) setIsRefreshingCollections(true);
-
+  const selectedFeeMembers = selectedFee?.targetMembers || [];
+  const selectedFeeMemberQuery = selectedFeeMemberSearch.trim().toLowerCase();
+  const selectedFeePaidCount = selectedFeeMembers.filter(
+    (member) => member.paymentStatus === "VERIFIED",
+  ).length;
+  const selectedFeeUnpaidCount =
+    selectedFeeMembers.length - selectedFeePaidCount;
+  const filteredSelectedFeeMembers = selectedFeeMembers.filter((member) => {
+    if (
+      selectedFeeMemberFilter === "paid" &&
+      member.paymentStatus !== "VERIFIED"
+    ) {
+      return false;
+    }
+    if (
+      selectedFeeMemberFilter === "unpaid" &&
+      member.paymentStatus === "VERIFIED"
+    ) {
+      return false;
+    }
+    if (!selectedFeeMemberQuery) return true;
+    return [
+      member.name,
+      member.studentIdNumber,
+      member.email,
+      member.program,
+      member.section,
+      member.yearLevel,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(selectedFeeMemberQuery);
+  });
+  const refreshFeeDrives = async ({ notify = false } = {}) => {
     try {
       const [feesResponse, transactionsResponse] = await Promise.all([
         API.get("/fees", { params: { includeArchived: "true" } }),
-        syncIncomeEntry
-          ? API.get(orgId ? `/transactions?org=${orgId}` : "/transactions")
-          : Promise.resolve(null),
+        API.get(orgId ? `/transactions?org=${orgId}` : "/transactions"),
       ]);
       const feeData = feesResponse.data || [];
       const latestFees = Array.isArray(feeData) ? feeData : [];
@@ -767,63 +886,37 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
           ? latestFees.find((fee) => fee._id === current._id) || current
           : null,
       );
-
-      if (syncIncomeEntry) {
-        const transactionData = transactionsResponse?.data || [];
-        const latestTransactions = Array.isArray(transactionData)
-          ? transactionData
-          : [];
-        setTransactions(latestTransactions);
-        setTransactionForm((current) => {
-          if (current.type !== "income" || !current.feeId) return current;
-
-          const latestFee = latestFees.find((fee) => fee._id === current.feeId);
-          if (!latestFee) {
-            return { ...current, feeId: "", title: "", amount: "" };
-          }
-
-          const alreadyPosted = latestTransactions
-            .filter(
-              (entry) =>
-                entry.type === "income" &&
-                String(entry.fee?._id || entry.fee || "") === current.feeId,
-            )
-            .reduce((total, entry) => total + Number(entry.amount || 0), 0);
-          const availableAmount = Math.max(
-            0,
-            Number(latestFee.collectedAmount || 0) - alreadyPosted,
-          );
-
-          return {
-            ...current,
-            title: `${latestFee.title} collection income`,
-            category: "Membership Dues",
-            amount: availableAmount.toFixed(2),
-          };
-        });
-      }
+      const transactionData = transactionsResponse?.data || [];
+      setTransactions(
+        Array.isArray(transactionData) ? transactionData : [],
+      );
 
       if (notify) {
-        showToast("Collection payment progress is up to date.", "success");
+        showToast("Ledger figures are up to date.", "success");
       }
     } catch (error) {
-      console.error("Failed to refresh collection progress:", error);
-      if (syncIncomeEntry || notify) {
-        showToast("Unable to refresh collection payment progress.", "error");
+      console.error("Failed to refresh ledger data:", error);
+      if (notify) {
+        showToast("Unable to refresh ledger data.", "error");
       }
-    } finally {
-      if (syncIncomeEntry) setIsRefreshingCollections(false);
     }
   };
 
-  // Dynamic Calculations
-  const approvedIncomeTransactions = transactions.filter(
-    (transaction) =>
-      transaction.type === "income" &&
-      (transaction.status === "Approved" || !transaction.status),
+  useRealtimeRefresh(
+    ["fees", "payments", "transactions", "orgmembers"],
+    () => {
+      refreshFeeDrives();
+    },
+    { organizationId: orgId },
   );
-  const totalIncome = approvedIncomeTransactions.reduce(
-    (sum, transaction) => sum + Number(transaction.amount || 0),
+
+  // Dynamic Calculations
+  const totalCollected = feeDrives.reduce(
+    (sum, fee) => sum + Number(fee.collectedAmount || 0),
+    0,
+  );
+  const totalAvailable = feeDrives.reduce(
+    (sum, fee) => sum + Number(fee.availableAmount || 0),
     0,
   );
 
@@ -833,10 +926,95 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     )
     .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
-  const currentBalance = totalIncome - totalExpense;
   const pendingCount = transactions.filter(
     (t) => t.status === "Pending",
   ).length;
+
+  // Borrowings are financing entries, so they stay outside collections and
+  // expenses.
+  const activeBorrowings = borrowings.filter((item) =>
+    ["Active", "Partially repaid", "Overdue"].includes(item.status),
+  );
+  const pendingReceiptBorrowings = borrowings.filter(
+    (item) => item.status === "Pending receipt",
+  );
+  const outstandingBorrowingsTotal = activeBorrowings.reduce(
+    (sum, item) => sum + Number(item.balance || 0),
+    0,
+  );
+  const overdueBorrowings = activeBorrowings.filter(
+    (item) => item.status === "Overdue",
+  );
+  const dueSoonCutoff = dashboardNow + 30 * 24 * 60 * 60 * 1000;
+  const dueSoonBorrowings = activeBorrowings.filter((item) => {
+    if (!item.dueDate) return false;
+    const due = new Date(item.dueDate).getTime();
+    return due >= dashboardNow && due <= dueSoonCutoff;
+  });
+  const expenseFundableBorrowings = activeBorrowings.filter(
+    (item) => Number(item.balance || 0) > 0,
+  );
+  const selectedFundingBorrowing = expenseFundableBorrowings.find(
+    (item) => item._id === transactionForm.fundingBorrowingId,
+  );
+  const selectedFundingFee = activeFeeDrives.find(
+    (fee) => fee._id === transactionForm.fundingFeeId,
+  );
+  const editingSelectedFeeAmount =
+    editingExpense &&
+    String(editingExpense.fundingFee?._id || editingExpense.fundingFee || "") ===
+      transactionForm.fundingFeeId
+      ? Number(editingExpense.amount || 0)
+      : 0;
+  const selectedFundingFeeAvailable = Math.max(
+    0,
+    Number(selectedFundingFee?.availableAmount || 0) +
+      editingSelectedFeeAmount,
+  );
+  const selectedBorrowingCharged = transactions
+    .filter(
+      (entry) =>
+        entry.type === "expense" &&
+        entry.status !== "Rejected" &&
+        String(entry.fundingBorrowing?._id || entry.fundingBorrowing || "") ===
+          transactionForm.fundingBorrowingId,
+    )
+    .reduce((total, entry) => total + Number(entry.amount || 0), 0);
+  const editingSelectedBorrowingAmount =
+    editingExpense &&
+    String(
+      editingExpense.fundingBorrowing?._id ||
+        editingExpense.fundingBorrowing ||
+        "",
+    ) === transactionForm.fundingBorrowingId
+      ? Number(editingExpense.amount || 0)
+      : 0;
+  const selectedBorrowingAvailable = Math.max(
+    0,
+    Number(selectedFundingBorrowing?.balance || 0) -
+      selectedBorrowingCharged +
+      editingSelectedBorrowingAmount,
+  );
+  const borrowedFundsAvailable = expenseFundableBorrowings.reduce(
+    (sum, item) => {
+      const charged = transactions
+        .filter(
+          (entry) =>
+            entry.type === "expense" &&
+            entry.status !== "Rejected" &&
+            String(
+              entry.fundingBorrowing?._id || entry.fundingBorrowing || "",
+            ) === String(item._id),
+        )
+        .reduce((total, entry) => total + Number(entry.amount || 0), 0);
+      return sum + Math.max(0, Number(item.balance || 0) - charged);
+    },
+    0,
+  );
+  const repaymentMaxAmount = getRepaymentMaxAmount(
+    repaymentBorrowing,
+    repaymentEditing,
+  );
 
   // Category Expense Calculations
   const getCategorySpent = (categoryName) => {
@@ -863,70 +1041,142 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   );
 
   // Filtered Ledger List
+  const normalizedExpenseSearch = searchQuery.trim().toLowerCase();
   const filteredTransactions = transactions.filter((t) => {
-    const matchesFilter = t.type === filterType;
+    if (
+      expenseStatusFilter !== "ALL" &&
+      t.status !== expenseStatusFilter
+    ) {
+      return false;
+    }
+    if (expenseSourceFilter === "dues" && !t.fundingFee) return false;
+    if (expenseSourceFilter === "borrowed" && !t.fundingBorrowing) {
+      return false;
+    }
 
-    const matchesSearch =
-      (t.title || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.reference || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.category || "").toLowerCase().includes(searchQuery.toLowerCase());
+    const transactionDate = t.date ? String(t.date).split("T")[0] : "";
+    if (
+      expenseDateFrom &&
+      (!transactionDate || transactionDate < expenseDateFrom)
+    ) {
+      return false;
+    }
+    if (
+      expenseDateTo &&
+      (!transactionDate || transactionDate > expenseDateTo)
+    ) {
+      return false;
+    }
 
-    return matchesFilter && matchesSearch;
+    if (!normalizedExpenseSearch) return true;
+    return (
+      (t.title || "").toLowerCase().includes(normalizedExpenseSearch) ||
+      (t.reference || "").toLowerCase().includes(normalizedExpenseSearch) ||
+      (t.category || "").toLowerCase().includes(normalizedExpenseSearch)
+    );
   });
 
-  const reviewExpense = async (transaction, decision) => {
-    let remarks = "";
-    if (decision === "reject") {
-      const reason = window.prompt(
-        `Reason for rejecting “${transaction.title}”:`,
-      );
-      if (reason === null) return;
-      remarks = reason.trim();
-      if (!remarks) {
-        showToast("A rejection reason is required.", "error");
-        return;
-      }
-    } else if (
-      !window.confirm(
-        `Approve “${transaction.title}” for ₱${Number(transaction.amount || 0).toLocaleString("en-PH", { minimumFractionDigits: 2 })}? This will deduct it from the treasury balance.`,
-      )
-    ) {
-      return;
-    }
+  const totalExpensePages = Math.max(
+    1,
+    Math.ceil(filteredTransactions.length / EXPENSE_PAGE_SIZE),
+  );
+  const currentExpensePage = Math.min(expensePage, totalExpensePages);
+  const visibleTransactions = filteredTransactions.slice(
+    (currentExpensePage - 1) * EXPENSE_PAGE_SIZE,
+    currentExpensePage * EXPENSE_PAGE_SIZE,
+  );
+  const expenseRangeStart =
+    filteredTransactions.length === 0
+      ? 0
+      : (currentExpensePage - 1) * EXPENSE_PAGE_SIZE + 1;
+  const expenseRangeEnd = Math.min(
+    currentExpensePage * EXPENSE_PAGE_SIZE,
+    filteredTransactions.length,
+  );
+  const hasExpenseFilters =
+    Boolean(searchQuery.trim()) ||
+    expenseStatusFilter !== "ALL" ||
+    expenseSourceFilter !== "ALL" ||
+    Boolean(expenseDateFrom) ||
+    Boolean(expenseDateTo);
 
-    setReviewingTransactionId(transaction._id);
-    try {
-      const response = await API.patch(
-        `/transactions/${transaction._id}/review`,
-        { decision, remarks },
-      );
-      const reviewedTransaction = response.data;
-      setTransactions((current) =>
-        current.map((entry) =>
-          entry._id === reviewedTransaction._id ? reviewedTransaction : entry,
-        ),
-      );
-      showToast(response.message, "success");
-    } catch (error) {
-      showToast(error.message || "Unable to review this expense.", "error");
-    } finally {
-      setReviewingTransactionId("");
-    }
+  const clearExpenseFilters = () => {
+    setSearchQuery("");
+    setExpenseStatusFilter("ALL");
+    setExpenseSourceFilter("ALL");
+    setExpenseDateFrom("");
+    setExpenseDateTo("");
+    setExpensePage(1);
   };
 
-  // Handle Record Creation
+  const openRecordExpenseModal = () => {
+    setEditingExpense(null);
+    setTransactionForm(createEmptyExpenseForm());
+    setIsTransactionModalOpen(true);
+    refreshFeeDrives();
+  };
+
+  const openBorrowingExpenseModal = (borrowing) => {
+    setEditingExpense(null);
+    setTransactionForm({
+      ...createEmptyExpenseForm(),
+      fundingBorrowingId: String(borrowing._id),
+    });
+    setIsTransactionModalOpen(true);
+    refreshFeeDrives();
+  };
+
+  const openEditExpenseModal = (transaction) => {
+    setEditingExpense(transaction);
+    setTransactionForm({
+      ...createEmptyExpenseForm(),
+      title: transaction.title || "",
+      category: transaction.category || "Events & Logistics",
+      amount:
+        transaction.amount !== undefined && transaction.amount !== null
+          ? formatAmountInput(Number(transaction.amount).toFixed(2))
+          : "",
+      fundingFeeId: String(
+        transaction.fundingFee?._id || transaction.fundingFee || "",
+      ),
+      fundingBorrowingId: String(
+        transaction.fundingBorrowing?._id ||
+          transaction.fundingBorrowing ||
+          "",
+      ),
+      date: transaction.date
+        ? String(transaction.date).split("T")[0]
+        : new Date().toISOString().split("T")[0],
+      reference: transaction.reference || "",
+    });
+    setIsTransactionModalOpen(true);
+    refreshFeeDrives();
+  };
+
+  const closeTransactionModal = () => {
+    setIsTransactionModalOpen(false);
+    setEditingExpense(null);
+    setTransactionForm(createEmptyExpenseForm());
+  };
+
   const handleTransactionSubmit = async (e) => {
     e.preventDefault();
+    const amount = parseAmountInput(transactionForm.amount);
     if (
       !transactionForm.title ||
-      !transactionForm.amount ||
-      (transactionForm.type === "expense" && !transactionForm.reference) ||
-      (transactionForm.type === "income" && !transactionForm.feeId) ||
-      (transactionForm.type === "expense" &&
-        (!transactionForm.fundingFeeId || !transactionForm.receipt))
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !(transactionForm.fundingFeeId || transactionForm.fundingBorrowingId)
     ) {
+      showToast("Complete the required fields.", "error");
+      return;
+    }
+    const maxAmount = transactionForm.fundingBorrowingId
+      ? selectedBorrowingAvailable
+      : selectedFundingFeeAvailable;
+    if (maxAmount > 0 && amount > maxAmount) {
       showToast(
-        "Complete all required fields, including the receipt image.",
+        `Amount cannot exceed ₱${formatPeso(maxAmount)}.`,
         "error",
       );
       return;
@@ -935,48 +1185,188 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     setIsSubmitting(true);
     const payload = {
       ...transactionForm,
-      amount: parseFloat(transactionForm.amount) || 0,
+      amount,
       org: orgId,
       organization: orgId,
-      status: transactionForm.type === "expense" ? "Pending" : "Approved",
+      status: "Pending",
     };
     delete payload.receipt;
 
     try {
-      const requestBody =
-        transactionForm.type === "expense"
-          ? (() => {
-              const formData = new FormData();
-              Object.entries(payload).forEach(([key, value]) => {
-                if (value !== undefined && value !== null)
-                  formData.append(key, value);
-              });
-              formData.append("receipt", transactionForm.receipt);
-              return formData;
-            })()
-          : payload;
-      const res = await API.post("/transactions", requestBody);
-      const newEntry = res.data ||
-        res || { ...payload, _id: Date.now().toString() };
-      setTransactions((prev) => [newEntry, ...prev]);
-      showToast("Transaction recorded successfully.", "success");
-      setIsTransactionModalOpen(false);
-      setTransactionForm({
-        title: "",
-        type: "expense",
-        category: "Events & Logistics",
-        amount: "",
-        feeId: "",
-        fundingFeeId: "",
-        date: new Date().toISOString().split("T")[0],
-        reference: "",
-        receipt: null,
+      const formData = new FormData();
+      Object.entries(payload).forEach(([key, value]) => {
+        if (value !== undefined && value !== null)
+          formData.append(key, value);
       });
+      if (transactionForm.receipt) {
+        formData.append("receipt", transactionForm.receipt);
+      }
+      const res = editingExpense
+        ? await API.patch(`/transactions/${editingExpense._id}`, formData)
+        : await API.post("/transactions", formData);
+      const savedEntry =
+        res.data || res || { ...payload, _id: Date.now().toString() };
+      setTransactions((prev) =>
+        editingExpense
+          ? prev.map((entry) =>
+              entry._id === savedEntry._id ? savedEntry : entry,
+            )
+          : [savedEntry, ...prev],
+      );
+      showToast(
+        editingExpense
+          ? "Expense updated. It is waiting for adviser approval."
+          : "Expense recorded. It is waiting for adviser approval.",
+        "success",
+      );
+      if (!editingExpense) setExpensePage(1);
+      closeTransactionModal();
+      refreshFeeDrives();
     } catch (err) {
-      console.error("Failed to create transaction entry:", err);
-      showToast(err.message || "Unable to record the transaction.", "error");
+      console.error("Failed to save transaction entry:", err);
+      showToast(
+        err.message ||
+          (editingExpense
+            ? "Unable to update the expense."
+            : "Unable to record the expense."),
+        "error",
+      );
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleAttachReceipt = async (transaction, file) => {
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("receipt", file);
+    try {
+      const response = await API.patch(
+        `/transactions/${transaction._id}/receipt`,
+        formData,
+      );
+      const updated = response.data || response;
+      if (updated?._id) {
+        setTransactions((current) =>
+          current.map((entry) => (entry._id === updated._id ? updated : entry)),
+        );
+      }
+      showToast("Receipt attached.", "success");
+    } catch (error) {
+      showToast(error.message || "Unable to attach the receipt.", "error");
+    }
+  };
+
+  const openRepaymentModal = (borrowing) => {
+    setRepaymentBorrowing(borrowing);
+    setRepaymentEditing(null);
+    setRepaymentForm({
+      amount: "",
+      notes: "",
+    });
+  };
+
+  const openEditRepaymentModal = (borrowing, repayment) => {
+    setRepaymentBorrowing(borrowing);
+    setRepaymentEditing(repayment);
+    setRepaymentForm({
+      amount: formatAmountInput(Number(repayment.amount || 0).toFixed(2)),
+      notes: repayment.notes || "",
+    });
+  };
+
+  const closeRepaymentModal = () => {
+    setRepaymentBorrowing(null);
+    setRepaymentEditing(null);
+    setIsRecordingRepayment(false);
+  };
+
+  const handleConfirmBorrowingReceipt = async (borrowing) => {
+    try {
+      const response = await API.patch(`/borrowings/${borrowing._id}/receive`);
+      const updated = response.data || {};
+      setBorrowings((current) =>
+        current.map((item) =>
+          item._id === borrowing._id ? { ...item, ...updated } : item,
+        ),
+      );
+      showToast(
+        response.message || "Borrowing marked as received.",
+        "success",
+      );
+      refreshFeeDrives();
+    } catch (error) {
+      showToast(
+        error.message || "Unable to confirm the borrowing receipt.",
+        "error",
+      );
+    }
+  };
+
+  const handleRepaymentSubmit = async (event) => {
+    event.preventDefault();
+    if (!repaymentBorrowing) return;
+    const amount = parseAmountInput(repaymentForm.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast("Enter a repayment amount greater than zero.", "error");
+      return;
+    }
+    const maxAmount = getRepaymentMaxAmount(
+      repaymentBorrowing,
+      repaymentEditing,
+    );
+    if (amount > maxAmount) {
+      showToast(
+        `Repayment cannot exceed ₱${formatPeso(maxAmount)}.`,
+        "error",
+      );
+      return;
+    }
+    setIsRecordingRepayment(true);
+    try {
+      const endpoint = repaymentEditing
+        ? `/borrowings/${repaymentBorrowing._id}/repayments/${repaymentEditing._id}`
+        : `/borrowings/${repaymentBorrowing._id}/repayments`;
+      const payload = { amount, notes: repaymentForm.notes };
+      const response = repaymentEditing
+        ? await API.patch(endpoint, payload)
+        : await API.post(endpoint, payload);
+      const updated = response.data?.borrowing || response.data;
+      const savedRepayment = response.data?.repayment;
+      if (updated) {
+        setBorrowings((current) =>
+          current.map((item) => {
+            if (item._id !== updated._id) return item;
+            const repayments = repaymentEditing
+              ? (item.repayments || []).map((entry) =>
+                  entry._id === savedRepayment?._id ? savedRepayment : entry,
+                )
+              : [
+                  ...(item.repayments || []),
+                  ...(savedRepayment ? [savedRepayment] : []),
+                ];
+            return { ...item, ...updated, repayments };
+          }),
+        );
+      }
+      showToast(
+        response.message ||
+          (repaymentEditing
+            ? "Repayment updated."
+            : "Repayment recorded."),
+        "success",
+      );
+      closeRepaymentModal();
+      refreshFeeDrives();
+    } catch (error) {
+      showToast(
+        error.message ||
+          (repaymentEditing
+            ? "Unable to update the borrowing repayment."
+            : "Unable to record the borrowing repayment."),
+        "error",
+      );
+      setIsRecordingRepayment(false);
     }
   };
 
@@ -1036,7 +1426,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
             </button>
 
             <button
-              onClick={() => setActiveTab("fees")}
+              onClick={() => selectTab("fees")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "fees"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1047,7 +1437,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "fees" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Dues Collection</span>
-              <NavCountBadge count={activeFeeDrives.length} />
+              <NavCountBadge count={notificationCounts.dues} />
             </button>
 
             <button
@@ -1079,7 +1469,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
             </button>
 
             <button
-              onClick={() => setActiveTab("meetings")}
+              onClick={() => selectTab("meetings")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "meetings"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1090,13 +1480,11 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "meetings" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Meetings</span>
-              {unreadMeetingCount > 0 && (
-                <NavCountBadge count={unreadMeetingCount} />
-              )}
+              <NavCountBadge count={unreadMeetingCount} />
             </button>
 
             <button
-              onClick={() => setActiveTab("annual-report")}
+              onClick={() => selectTab("annual-report")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "annual-report"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1107,10 +1495,11 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Accomplishment Report</span>
+              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
 
             <button
-              onClick={() => setActiveTab("activity-plan")}
+              onClick={() => selectTab("activity-plan")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "activity-plan"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1121,6 +1510,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "activity-plan" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Organization Plan</span>
+              <NavCountBadge count={notificationCounts.activityPlan} />
             </button>
           </nav>
         </div>
@@ -1176,7 +1566,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={[
             {
               id: "overview",
@@ -1194,7 +1584,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               id: "fees",
               label: "Dues",
               icon: <WalletIcon />,
-              count: activeFeeDrives.length,
+              count: notificationCounts.dues,
             },
             {
               id: "payments",
@@ -1214,50 +1604,50 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               label: "Accomplishment Report",
               shortLabel: "Accomp. Report",
               icon: <AnnualReportIcon />,
+              count: notificationCounts.annualReport,
             },
             {
               id: "activity-plan",
               label: "Organization Plan",
               shortLabel: "Org Plan",
               icon: <ActivityPlanIcon />,
+              count: notificationCounts.activityPlan,
             },
           ]}
         />
 
-        <main className="p-4 pb-24 sm:p-6 sm:pb-24 md:p-8 md:pb-8 max-w-6xl w-full mx-auto space-y-8">
+        <main
+          className={`p-4 pb-24 sm:p-6 sm:pb-24 md:p-8 md:pb-8 w-full mx-auto space-y-8 ${
+            activeTab === "payments" ? "max-w-[88rem]" : "max-w-6xl"
+          }`}
+        >
           {/* DYNAMIC METRIC CARDS OVERVIEW */}
           {activeTab === "overview" && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-1.5">
                 <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Current Cash Balance
+                  Available Funds
                 </p>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-col items-start gap-2">
                   <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                    ₱
-                    {currentBalance.toLocaleString("en-PH", {
-                      minimumFractionDigits: 2,
-                    })}
+                    ₱{formatPeso(totalAvailable)}
                   </h2>
-                  <span className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
-                    Treasury
+                  <span className="shrink-0 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold leading-none tracking-wide text-emerald-800">
+                    Available
                   </span>
                 </div>
               </div>
 
               <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-1.5">
                 <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Total Income
+                  Total Collected
                 </p>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-col items-start gap-2">
                   <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                    ₱
-                    {totalIncome.toLocaleString("en-PH", {
-                      minimumFractionDigits: 2,
-                    })}
+                    ₱{formatPeso(totalCollected)}
                   </h2>
-                  <span className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
-                    Income
+                  <span className="shrink-0 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold leading-none tracking-wide text-emerald-800">
+                    Collections
                   </span>
                 </div>
               </div>
@@ -1266,14 +1656,11 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                   Disbursements
                 </p>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-col items-start gap-2">
                   <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                    ₱
-                    {totalExpense.toLocaleString("en-PH", {
-                      minimumFractionDigits: 2,
-                    })}
+                    ₱{formatPeso(totalExpense)}
                   </h2>
-                  <span className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md font-bold">
+                  <span className="shrink-0 whitespace-nowrap rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold leading-none tracking-wide text-rose-800">
                     Expenses
                   </span>
                 </div>
@@ -1281,70 +1668,17 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
               <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-1.5">
                 <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Pending Approvals
+                  Awaiting Adviser
                 </p>
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-col items-start gap-2">
                   <h2 className="text-2xl font-extrabold text-[#4A0E17]">
                     {pendingCount}
                   </h2>
-                  <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md font-bold">
+                  <span className="shrink-0 whitespace-nowrap rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold leading-none tracking-wide text-amber-800">
                     Pending
                   </span>
                 </div>
               </div>
-
-              {activeFeeDrives.map((fee, index) => {
-                const collectedAmount = Number(fee.collectedAmount || 0);
-                const expectedAmount = Number(fee.expectedCollection || 0);
-                const collectionPercentage =
-                  expectedAmount > 0
-                    ? Math.min(
-                        100,
-                        Math.round((collectedAmount / expectedAmount) * 100),
-                      )
-                    : 0;
-
-                return (
-                  <button
-                    key={fee._id || fee.id || index}
-                    type="button"
-                    onClick={() => setActiveTab("fees")}
-                    className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-xs space-y-2 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/30"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="min-w-0 truncate text-[11px] font-bold text-slate-700">
-                        {fee.title || "Dues Collection"}
-                      </p>
-                      <span className="shrink-0 text-[10px] font-black text-emerald-700">
-                        {collectionPercentage}%
-                      </span>
-                    </div>
-                    <p className="text-xl font-extrabold text-[#4A0E17]">
-                      ₱
-                      {collectedAmount.toLocaleString("en-PH", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </p>
-                    <div
-                      className="h-1.5 overflow-hidden rounded-full bg-slate-200"
-                      role="progressbar"
-                      aria-label={`${fee.title || "Dues collection"} progress`}
-                      aria-valuemin="0"
-                      aria-valuemax="100"
-                      aria-valuenow={collectionPercentage}
-                    >
-                      <div
-                        className="h-full rounded-full bg-emerald-600 transition-all duration-500"
-                        style={{ width: `${collectionPercentage}%` }}
-                      />
-                    </div>
-                    <p className="text-[9px] font-medium text-slate-500">
-                      ₱{expectedAmount.toLocaleString("en-PH")} expected
-                    </p>
-                  </button>
-                );
-              })}
             </div>
           )}
 
@@ -1362,11 +1696,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     </span>
                     <div className="space-y-0.5">
                       <p className="font-bold text-slate-800">
-                        Financial Entries Recorded
+                        Disbursements Recorded
                       </p>
                       <p className="text-slate-500">
-                        Currently tracking {transactions.length} total
-                        transaction entries in the organizational ledger.
+                        Currently tracking {transactions.length} disbursement
+                        {transactions.length === 1 ? "" : "s"} in the
+                        organizational ledger.
                       </p>
                     </div>
                   </div>
@@ -1382,6 +1717,31 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       <p className="text-slate-500">
                         Events & Logistics is currently running at{" "}
                         {eventsPercent}% allocated capacity.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-3.5 p-4 bg-violet-50/70 rounded-xl border border-violet-200">
+                    <span className="p-2 bg-violet-100 text-violet-800 rounded-lg text-sm border border-violet-200">
+                      🤝
+                    </span>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-slate-800">
+                        Outstanding borrowings
+                      </p>
+                      <p className="text-slate-500">
+                        ₱{formatPeso(outstandingBorrowingsTotal)} across{" "}
+                        {activeBorrowings.length} active borrowing
+                        {activeBorrowings.length === 1 ? "" : "s"}.
+                        {overdueBorrowings.length > 0
+                          ? ` ${overdueBorrowings.length} overdue.`
+                          : ""}
+                        {dueSoonBorrowings.length > 0
+                          ? ` ${dueSoonBorrowings.length} due within 30 days.`
+                          : ""}
+                        {pendingReceiptBorrowings.length > 0
+                          ? ` ${pendingReceiptBorrowings.length} awaiting receipt confirmation.`
+                          : ""}
                       </p>
                     </div>
                   </div>
@@ -1419,94 +1779,181 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     Financial Transaction Ledger
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Detailed record of all approved income and expense
-                    disbursements.
+                    Collections come from verified payments. Only disbursements
+                    are recorded here.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                {ledgerView === "expenses" && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={openRecordExpenseModal}
+                      className="px-4 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-1.5"
+                    >
+                      <PlusIcon className="w-4 h-4 text-white" />
+                      <span>Record Expense</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex rounded-lg bg-slate-200/70 p-1"
+                  role="tablist"
+                  aria-label="Ledger view"
+                >
                   <button
-                    onClick={() => {
-                      setIsTransactionModalOpen(true);
-                      refreshFeeDrives({ syncIncomeEntry: true });
-                    }}
-                    className="px-4 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-1.5"
+                    type="button"
+                    role="tab"
+                    aria-selected={ledgerView === "balances"}
+                    onClick={() => setLedgerView("balances")}
+                    className={`rounded-md px-3 py-1.5 text-[10px] font-black uppercase tracking-wide transition-all ${
+                      ledgerView === "balances"
+                        ? "bg-white text-[#4A0E17] shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
                   >
-                    <PlusIcon className="w-4 h-4 text-white" />
-                    <span>Record Financial Entry</span>
+                    Balances ({feeDrives.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={ledgerView === "expenses"}
+                    onClick={() => setLedgerView("expenses")}
+                    className={`rounded-md px-3 py-1.5 text-[10px] font-black uppercase tracking-wide transition-all ${
+                      ledgerView === "expenses"
+                        ? "bg-white text-[#4A0E17] shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Expenses ({transactions.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={ledgerView === "borrowings"}
+                    onClick={() => setLedgerView("borrowings")}
+                    className={`rounded-md px-3 py-1.5 text-[10px] font-black uppercase tracking-wide transition-all ${
+                      ledgerView === "borrowings"
+                        ? "bg-white text-[#4A0E17] shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Fund Borrowings ({borrowings.length})
                   </button>
                 </div>
               </div>
 
-              {/* SEARCH & FILTER CONTROLS */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/80 p-3 rounded-xl border border-slate-200/60">
-                <div className="relative flex-1">
-                  <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search ledger entries, reference numbers..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] font-medium"
-                  />
-                </div>
-
-                <div className="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg text-xs font-semibold shrink-0">
-                  {["income", "expense"].map((type) => (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => setFilterType(type)}
-                      className={`px-3 py-1 rounded-md transition-all capitalize cursor-pointer ${
-                        filterType === type
-                          ? "bg-white text-slate-900 shadow-2xs font-bold"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {type}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {ledgerView === "expenses" && (
+                <>
+                  {/* SEARCH & FILTER CONTROLS */}
+                  <div className="rounded-xl border border-slate-200/60 bg-slate-50/80 p-3 space-y-2">
+                    <div className="flex flex-col gap-2 md:flex-row md:items-center">
+                      <div className="relative flex-1">
+                        <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          placeholder="Search title, OR number, category..."
+                          value={searchQuery}
+                          onChange={(e) => {
+                            setSearchQuery(e.target.value);
+                            setExpensePage(1);
+                          }}
+                          className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] font-medium"
+                        />
+                      </div>
+                      <select
+                        value={expenseStatusFilter}
+                        onChange={(e) => {
+                          setExpenseStatusFilter(e.target.value);
+                          setExpensePage(1);
+                        }}
+                        aria-label="Filter expenses by status"
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#4A0E17] focus:outline-none"
+                      >
+                        <option value="ALL">All statuses</option>
+                        <option value="Pending">Pending</option>
+                        <option value="Approved">Approved</option>
+                        <option value="Rejected">Rejected</option>
+                      </select>
+                      <select
+                        value={expenseSourceFilter}
+                        onChange={(e) => {
+                          setExpenseSourceFilter(e.target.value);
+                          setExpensePage(1);
+                        }}
+                        aria-label="Filter expenses by funding source"
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#4A0E17] focus:outline-none"
+                      >
+                        <option value="ALL">All sources</option>
+                        <option value="dues">Dues collection</option>
+                        <option value="borrowed">Borrowed funds</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <label className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        From
+                        <input
+                          type="date"
+                          value={expenseDateFrom}
+                          onChange={(e) => {
+                            setExpenseDateFrom(e.target.value);
+                            setExpensePage(1);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 focus:border-[#4A0E17] focus:outline-none"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        To
+                        <input
+                          type="date"
+                          value={expenseDateTo}
+                          onChange={(e) => {
+                            setExpenseDateTo(e.target.value);
+                            setExpensePage(1);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 focus:border-[#4A0E17] focus:outline-none"
+                        />
+                      </label>
+                      {hasExpenseFilters && (
+                        <button
+                          type="button"
+                          onClick={clearExpenseFilters}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-black uppercase tracking-wide text-slate-600 transition hover:bg-slate-50"
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
               {/* TRANSACTIONS LIST */}
               {filteredTransactions.length === 0 ? (
                 <div className="border border-dashed border-slate-200 rounded-2xl p-12 text-center space-y-2">
                   <p className="text-xs font-bold text-slate-700">
-                    No Financial Entries Found
+                    {hasExpenseFilters
+                      ? "No disbursements match the selected filters"
+                      : "No disbursements found"}
                   </p>
                   <p className="text-xs text-slate-400">
-                    Click "Record Financial Entry" above to log a new revenue or
-                    expense record.
+                    {hasExpenseFilters
+                      ? "Try a different search, status, source, or date range."
+                      : 'Click "Record Expense" above to log an organization disbursement.'}
                   </p>
                 </div>
               ) : (
                 <div className="space-y-3 text-xs">
-                  {filteredTransactions.map((tx, idx) => {
-                    const studentPrice = Number(
-                      tx.unitPriceSnapshot ?? tx.fee?.amount ?? 0,
-                    );
-                    const incomeTotal = Number(tx.amount ?? 0);
-
+                  {visibleTransactions.map((tx, idx) => {
                     return (
                       <div
                         key={tx._id || tx.id || idx}
-                        className={`rounded-2xl border p-4 transition-colors ${
-                          tx.type === "income"
-                            ? "border-emerald-200 bg-emerald-50/30"
-                            : "border-slate-200 bg-white hover:bg-slate-50/80"
-                        }`}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:bg-slate-50/80"
                       >
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                           <div className="flex min-w-0 items-center gap-3">
-                            <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black ${
-                                tx.type === "income"
-                                  ? "border border-emerald-200 bg-emerald-100 text-emerald-700"
-                                  : "border border-rose-200 bg-rose-50 text-rose-700"
-                              }`}
-                            >
-                              {tx.type === "income" ? "+" : "−"}
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-sm font-black text-rose-700">
+                              −
                             </div>
                             <div className="min-w-0">
                               <p className="truncate font-black text-slate-800">
@@ -1533,6 +1980,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                                   Funded from: {tx.fundingFee.title}
                                 </p>
                               )}
+                              {tx.type === "expense" && tx.fundingBorrowing && (
+                                <p className="mt-1 text-[10px] font-bold text-violet-700">
+                                  Funded from borrowed funds:{" "}
+                                  {tx.fundingBorrowing.sourceName}
+                                </p>
+                              )}
                               {tx.type === "expense" && tx.reference && (
                                 <p className="mt-1 text-[10px] font-medium text-slate-500">
                                   OR / Reference: {tx.reference}
@@ -1541,17 +1994,8 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
-                            <span
-                              className={`text-sm font-black ${
-                                tx.type === "income"
-                                  ? "text-emerald-700"
-                                  : "text-slate-800"
-                              }`}
-                            >
-                              {tx.type === "income" ? "+" : "−"}₱
-                              {Number(tx.amount || 0).toLocaleString("en-PH", {
-                                minimumFractionDigits: 2,
-                              })}
+                            <span className="text-sm font-black text-slate-800">
+                              −₱{formatPeso(tx.amount)}
                             </span>
                             <span
                               className={`rounded-md border px-2.5 py-1 text-[9px] font-black ${
@@ -1570,7 +2014,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         {tx.type === "expense" && (
                           <div className="mt-3 flex flex-col gap-3 border-t border-slate-100 pt-3 sm:flex-row sm:items-end sm:justify-between">
                             <div className="space-y-2">
-                              {tx.receiptImageUrl && (
+                              {tx.receiptImageUrl ? (
                                 <a
                                   href={tx.receiptImageUrl}
                                   target="_blank"
@@ -1579,7 +2023,23 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                                 >
                                   View receipt image
                                 </a>
-                              )}
+                              ) : tx.status !== "Rejected" ? (
+                                <label className="inline-flex cursor-pointer rounded-lg border border-dashed border-amber-300 bg-amber-50/60 px-3 py-1.5 text-[10px] font-black text-amber-800 hover:bg-amber-100">
+                                  Attach receipt
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                    onChange={(event) => {
+                                      handleAttachReceipt(
+                                        tx,
+                                        event.target.files?.[0],
+                                      );
+                                      event.target.value = "";
+                                    }}
+                                  />
+                                </label>
+                              ) : null}
                               {tx.reviewedAt && (
                                 <div className="text-[10px] text-slate-500">
                                   <p className="font-bold">
@@ -1596,54 +2056,459 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                               )}
                             </div>
                             {tx.status === "Pending" && (
-                              <div className="flex shrink-0 gap-2">
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[9px] font-bold text-amber-800">
+                                  Awaiting adviser approval
+                                </span>
                                 <button
                                   type="button"
-                                  onClick={() => reviewExpense(tx, "reject")}
-                                  disabled={reviewingTransactionId === tx._id}
-                                  className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-[10px] font-black text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                  onClick={() => openEditExpenseModal(tx)}
+                                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-50"
                                 >
-                                  Reject
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => reviewExpense(tx, "approve")}
-                                  disabled={reviewingTransactionId === tx._id}
-                                  className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-black text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                  {reviewingTransactionId === tx._id
-                                    ? "Saving..."
-                                    : "Approve expense"}
+                                  Edit
                                 </button>
                               </div>
                             )}
-                          </div>
-                        )}
-
-                        {tx.type === "income" && (
-                          <div className="mt-4 grid grid-cols-2 gap-2 border-t border-emerald-100 pt-3 sm:grid-cols-2">
-                            <div className="rounded-xl border border-emerald-100 bg-white px-3 py-2.5">
-                              <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
-                                Dues Amount
-                              </p>
-                              <p className="mt-1 font-black text-slate-800">
-                                ₱{studentPrice.toFixed(2)}
-                              </p>
-                            </div>
-                            <div className="rounded-xl bg-emerald-600 px-3 py-2.5 text-white">
-                              <p className="text-[8px] font-black uppercase tracking-wide text-emerald-100">
-                                Total Income
-                              </p>
-                              <p className="mt-1 text-sm font-black">
-                                ₱{incomeTotal.toFixed(2)}
-                              </p>
-                            </div>
                           </div>
                         )}
                       </div>
                     );
                   })}
                 </div>
+              )}
+                  {filteredTransactions.length > 0 && (
+                    <div className="flex flex-col gap-2 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+                      <p>
+                        Showing{" "}
+                        <span className="font-bold text-slate-700">
+                          {expenseRangeStart}
+                        </span>{" "}
+                        to{" "}
+                        <span className="font-bold text-slate-700">
+                          {expenseRangeEnd}
+                        </span>{" "}
+                        of{" "}
+                        <span className="font-bold text-slate-700">
+                          {filteredTransactions.length}
+                        </span>{" "}
+                        disbursement
+                        {filteredTransactions.length === 1 ? "" : "s"}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpensePage(
+                              Math.max(1, currentExpensePage - 1),
+                            )
+                          }
+                          disabled={currentExpensePage <= 1}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Previous
+                        </button>
+                        <span className="font-bold text-slate-700">
+                          Page {currentExpensePage} of {totalExpensePages}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpensePage(
+                              Math.min(
+                                totalExpensePages,
+                                currentExpensePage + 1,
+                              ),
+                            )
+                          }
+                          disabled={currentExpensePage >= totalExpensePages}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {ledgerView === "balances" && (
+                <>
+              {/* DUES COLLECTION BALANCES */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-[#4A0E17]">
+                      Dues Collection Balances
+                    </h4>
+                    <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+                      Available is collected minus expenses charged to the
+                      collection and amounts lent out.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-black text-slate-600">
+                      Collections available: ₱{formatPeso(totalAvailable)}
+                    </span>
+                    <span className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[10px] font-black text-violet-700">
+                      Borrowed funds available: ₱
+                      {formatPeso(borrowedFundsAvailable)}
+                    </span>
+                  </div>
+                </div>
+
+                {feeDrives.length === 0 ? (
+                  <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-[11px] font-semibold text-slate-400">
+                    No dues collections yet.
+                  </p>
+                ) : (
+                  <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <div className="divide-y divide-slate-100">
+                      {feeDrives.map((fee) => {
+                        const available = Number(fee.availableAmount || 0);
+                        const borrowedAmount = Number(fee.borrowedAmount || 0);
+                        const borrowedSpent = Number(fee.borrowedSpent || 0);
+                        const borrowedAvailable = Number(
+                          fee.borrowedAvailable || 0,
+                        );
+                        return (
+                          <div key={fee._id} className="p-4">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-bold text-slate-800">
+                                  {fee.title}
+                                </p>
+                                <p className="mt-0.5 text-[9px] font-semibold text-slate-400">
+                                  ₱{formatPeso(fee.amount)} per student
+                                  {fee.treasurerArchived ? " · Archived" : ""}
+                                </p>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                  Available
+                                </p>
+                                <p
+                                  className={`text-sm font-black ${
+                                    available < 0
+                                      ? "text-rose-700"
+                                      : "text-emerald-700"
+                                  }`}
+                                >
+                                  ₱{formatPeso(available)}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                              <div>
+                                <p className="font-bold uppercase text-slate-400">
+                                  Collected
+                                </p>
+                                <p className="mt-0.5 font-bold text-slate-700">
+                                  ₱{formatPeso(fee.collectedAmount)}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="font-bold uppercase text-slate-400">
+                                  Spent
+                                </p>
+                                <p className="mt-0.5 font-bold text-slate-700">
+                                  ₱{formatPeso(fee.postedExpenses)}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="font-bold uppercase text-slate-400">
+                                  Lent out
+                                </p>
+                                <p className="mt-0.5 font-bold text-slate-700">
+                                  ₱{formatPeso(fee.outstandingBorrowings)}
+                                </p>
+                              </div>
+                            </div>
+                            {(borrowedAmount > 0 || borrowedSpent > 0) && (
+                              <div className="mt-2 rounded-xl border border-violet-100 bg-violet-50/50 p-2.5">
+                                <p className="text-[8px] font-black uppercase tracking-wide text-violet-500">
+                                  Borrowed for this collection
+                                </p>
+                                <div className="mt-1 grid grid-cols-3 gap-2 text-[10px]">
+                                  <div>
+                                    <p className="font-bold uppercase text-violet-400">
+                                      Borrowed
+                                    </p>
+                                    <p className="mt-0.5 font-bold text-slate-700">
+                                      ₱{formatPeso(borrowedAmount)}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="font-bold uppercase text-violet-400">
+                                      Spent
+                                    </p>
+                                    <p className="mt-0.5 font-bold text-slate-700">
+                                      ₱{formatPeso(borrowedSpent)}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="font-bold uppercase text-violet-400">
+                                      Available
+                                    </p>
+                                    <p
+                                      className={`mt-0.5 font-bold ${
+                                        borrowedAvailable > 0
+                                          ? "text-violet-700"
+                                          : "text-slate-700"
+                                      }`}
+                                    >
+                                      ₱{formatPeso(borrowedAvailable)}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+                </>
+              )}
+
+              {ledgerView === "borrowings" && (
+              <div className="space-y-4">
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <h4 className="text-sm font-bold text-[#4A0E17]">
+                      Fund Borrowings
+                    </h4>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Borrowed funds are tracked as liabilities, separate from
+                      collections and expenses.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[10px] font-bold">
+                    <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-600">
+                      Outstanding: ₱{formatPeso(outstandingBorrowingsTotal)}
+                    </span>
+                    <span className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-violet-700">
+                      Available: ₱{formatPeso(borrowedFundsAvailable)}
+                    </span>
+                    <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-800">
+                      Due soon: {dueSoonBorrowings.length}
+                    </span>
+                    <span className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-rose-700">
+                      Overdue: {overdueBorrowings.length}
+                    </span>
+                  </div>
+                </div>
+
+                {borrowings.length === 0 ? (
+                  <div className="mt-3 rounded-2xl border border-dashed border-slate-200 p-8 text-center">
+                    <p className="text-xs font-bold text-slate-700">
+                      No fund borrowings yet
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      An adopted resolution with a borrowed fund source will
+                      appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    {borrowings.map((borrowing) => {
+                      const balance = Number(borrowing.balance || 0);
+                      const isPendingReceipt =
+                        borrowing.status === "Pending receipt";
+                      const isRepaid = borrowing.status === "Repaid";
+                      const borrowingCharged = transactions
+                        .filter(
+                          (entry) =>
+                            entry.type === "expense" &&
+                            entry.status !== "Rejected" &&
+                            String(
+                              entry.fundingBorrowing?._id ||
+                                entry.fundingBorrowing ||
+                                "",
+                            ) === String(borrowing._id),
+                        )
+                        .reduce(
+                          (total, entry) =>
+                            total + Number(entry.amount || 0),
+                          0,
+                        );
+                      const borrowingAvailable = Math.max(
+                        0,
+                        balance - borrowingCharged,
+                      );
+                      const activityTitle = getBorrowingActivity(borrowing);
+                      const borrowingPurpose = getBorrowingPurpose(borrowing);
+                      const showActivity = Boolean(activityTitle);
+                      const statusClass =
+                        borrowing.status === "Repaid"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : borrowing.status === "Overdue"
+                            ? "border-rose-200 bg-rose-50 text-rose-800"
+                            : borrowing.status === "Partially repaid"
+                              ? "border-blue-200 bg-blue-50 text-blue-800"
+                              : borrowing.status === "Pending receipt"
+                                ? "border-amber-200 bg-amber-50 text-amber-800"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-800";
+                      return (
+                        <div
+                          key={borrowing._id}
+                          className="rounded-2xl border border-violet-200 bg-violet-50/30 p-4"
+                        >
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="truncate font-black text-slate-800">
+                                  {borrowing.sourceName}
+                                </p>
+                                <span className="rounded-md border border-violet-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-violet-700">
+                                  {borrowing.sourceType === "External"
+                                    ? "Lender: External"
+                                    : "Lender: Dues collection"}
+                                </span>
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[9px] font-black ${statusClass}`}
+                                >
+                                  {borrowing.status}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[10px] font-bold text-slate-700">
+                                Borrowed for: {borrowingPurpose}
+                              </p>
+                              {showActivity && (
+                                <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+                                  Activity: {activityTitle}
+                                </p>
+                              )}
+                              <p className="mt-1 text-[10px] font-medium text-slate-500">
+                                {borrowing.resolution?.title ||
+                                  borrowing.resolution?.resolutionNumber ||
+                                  "Resolution funding"}{" "}
+                                • Due {formatDate(borrowing.dueDate)}
+                              </p>
+                              {borrowing.sourceReference && (
+                                <p className="mt-1 text-[10px] font-medium text-slate-500">
+                                  Reference: {borrowing.sourceReference}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 gap-2">
+                              {isPendingReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleConfirmBorrowingReceipt(borrowing)
+                                  }
+                                  className="rounded-lg bg-amber-600 px-3 py-2 text-[10px] font-black text-white hover:bg-amber-700"
+                                >
+                                  Confirm receipt
+                                </button>
+                              )}
+                              {!isPendingReceipt &&
+                                !isRepaid &&
+                                borrowingAvailable > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openBorrowingExpenseModal(borrowing)
+                                    }
+                                    className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-[10px] font-black text-violet-700 hover:bg-violet-50"
+                                  >
+                                    Record expense
+                                  </button>
+                                )}
+                              {!isPendingReceipt && !isRepaid && balance > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openRepaymentModal(borrowing)}
+                                  className="rounded-lg bg-[#4A0E17] px-3 py-2 text-[10px] font-black text-white hover:bg-[#601520]"
+                                >
+                                  Record repayment
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            <div className="rounded-xl border border-violet-100 bg-white px-3 py-2">
+                              <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                Principal
+                              </p>
+                              <p className="mt-0.5 font-black text-slate-800">
+                                ₱{formatPeso(borrowing.principal)}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-violet-100 bg-white px-3 py-2">
+                              <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                Repaid
+                              </p>
+                              <p className="mt-0.5 font-black text-emerald-700">
+                                ₱{formatPeso(borrowing.amountRepaid)}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-violet-100 bg-white px-3 py-2">
+                              <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                Balance
+                              </p>
+                              <p className="mt-0.5 font-black text-[#4A0E17]">
+                                ₱{formatPeso(balance)}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-violet-100 bg-white px-3 py-2">
+                              <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                Received
+                              </p>
+                              <p className="mt-0.5 font-black text-slate-800">
+                                {borrowing.receivedAt
+                                  ? formatDate(borrowing.receivedAt)
+                                  : "Not yet"}
+                              </p>
+                            </div>
+                          </div>
+
+                          {Array.isArray(borrowing.repayments) &&
+                            borrowing.repayments.length > 0 && (
+                              <div className="mt-3 rounded-xl border border-violet-100 bg-white px-3 py-2">
+                                <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                                  Repayment history
+                                </p>
+                                <ul className="mt-1 space-y-1">
+                                  {borrowing.repayments.map((repayment) => (
+                                    <li
+                                      key={repayment._id}
+                                      className="flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-600"
+                                    >
+                                      <span className="min-w-0 truncate">
+                                        {formatDateTimeShort(repayment.date)}
+                                      </span>
+                                      <span className="flex shrink-0 items-center gap-2">
+                                        <span className="text-emerald-700">
+                                          ₱{formatPeso(repayment.amount)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openEditRepaymentModal(
+                                              borrowing,
+                                              repayment,
+                                            )
+                                          }
+                                          className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
+                                        >
+                                          Edit
+                                        </button>
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               )}
             </div>
           )}
@@ -1663,13 +2528,22 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     read-only for the treasurer.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsEWalletModalOpen(true)}
-                  className="shrink-0 rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#601520] cursor-pointer"
-                >
-                  Set E-Wallet Number
-                </button>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsMasterListOpen(true)}
+                    className="rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#601520] cursor-pointer"
+                  >
+                    Master List
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEWalletModalOpen(true)}
+                    className="rounded-xl border border-[#4A0E17]/30 bg-white px-4 py-2.5 text-xs font-bold text-[#4A0E17] transition-colors hover:bg-[#4A0E17]/5 cursor-pointer"
+                  >
+                    Set E-Wallet Number
+                  </button>
+                </div>
               </div>
 
               {/* View Tabs */}
@@ -1750,11 +2624,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         isExpanded={expandedFeeIds.has(feeId)}
                         toggleFeeDetails={toggleFeeDetails}
                         toggleArchivedFeeSelection={toggleArchivedFeeSelection}
-                        setSelectedFee={setSelectedFee}
+                        setSelectedFee={openFeeLedger}
                         openEditFeeModal={openEditFeeModal}
                         handleArchiveFee={handleArchiveFee}
                         handleRestoreFee={handleRestoreFee}
                         handleDeleteFee={handleDeleteFee}
+                        onViewRejection={setRejectionFee}
                         readOnly
                       />
                     );
@@ -1944,11 +2819,17 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
           fees={feeDrives}
           roster={organizationRoster}
           onClose={() => setIsCashPaymentModalOpen(false)}
-          onRecorded={() => {
+          onRecorded={(result) => {
             setIsCashPaymentModalOpen(false);
             setPaymentAuditKey((current) => current + 1);
             refreshFeeDrives();
-            showToast("Cash payment recorded and verified.", "success");
+            const count = Number(result?.count) || 1;
+            showToast(
+              count > 1
+                ? `${count} cash payments recorded and verified.`
+                : "Cash payment recorded and verified.",
+              "success",
+            );
           }}
         />
       )}
@@ -1960,7 +2841,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
         onClose={() => setIsStatementModalOpen(false)}
         onComplete={() => {
           setPaymentAuditKey((current) => current + 1);
-          refreshFeeDrives({ syncIncomeEntry: true });
+          refreshFeeDrives();
         }}
       />
 
@@ -1983,6 +2864,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
           } else {
             handleFeeCreated(savedFee);
           }
+          refreshFeeDrives();
         }}
         fee={editingFee}
         org={
@@ -1993,6 +2875,22 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
         user={currentUser}
         roster={organizationRoster}
       />
+
+      {rejectionFee && (
+        <DuesRejectionModal
+          fee={rejectionFee}
+          onClose={() => setRejectionFee(null)}
+        />
+      )}
+
+      {isMasterListOpen && (
+        <DuesMasterListModal
+          isOpen={isMasterListOpen}
+          fees={feeDrives}
+          activePeriod={activePeriod}
+          onClose={() => setIsMasterListOpen(false)}
+        />
+      )}
 
       {selectedFee && (
         <div className="modal-backdrop">
@@ -2010,7 +2908,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     {selectedFee.targetYearLevel === "All"
                       ? "All Students"
                       : selectedFee.targetYearLevel}{" "}
-                    • ₱{Number(selectedFee.amount || 0).toFixed(2)} per student
+                    • ₱{formatPeso(selectedFee.amount)} per student
                   </p>
                 </div>
                 <button
@@ -2057,9 +2955,65 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 </div>
               </div>
             </div>
+            <div className="border-b border-slate-100 bg-white px-4 py-3 sm:px-6">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div
+                  className="inline-flex rounded-lg bg-slate-100 p-1"
+                  role="tablist"
+                  aria-label="Student payment status filter"
+                >
+                  {[
+                    { id: "all", label: "All", count: selectedFeeMembers.length },
+                    { id: "paid", label: "Paid", count: selectedFeePaidCount },
+                    {
+                      id: "unpaid",
+                      label: "Unpaid",
+                      count: selectedFeeUnpaidCount,
+                    },
+                  ].map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selectedFeeMemberFilter === option.id}
+                      onClick={() => setSelectedFeeMemberFilter(option.id)}
+                      className={`rounded-md px-2.5 py-1.5 text-[10px] font-black transition-all ${
+                        selectedFeeMemberFilter === option.id
+                          ? "bg-white text-[#4A0E17] shadow-sm"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      {option.label} ({option.count})
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="search"
+                  value={selectedFeeMemberSearch}
+                  onChange={(event) =>
+                    setSelectedFeeMemberSearch(event.target.value)
+                  }
+                  placeholder="Search student name or ID..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-800 outline-none transition-all focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] sm:w-64"
+                />
+              </div>
+            </div>
             <div className="max-h-[55vh] overflow-y-auto p-4 sm:p-6">
-              <div className="space-y-2">
-                {(selectedFee.targetMembers || []).map((member) => (
+              {filteredSelectedFeeMembers.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
+                  {selectedFeeMembers.length === 0
+                    ? "No target members for this collection."
+                    : selectedFeeMemberQuery
+                      ? "No students match your search."
+                      : selectedFeeMemberFilter === "paid"
+                        ? "No paid students yet."
+                        : selectedFeeMemberFilter === "unpaid"
+                          ? "All targeted students have paid."
+                          : "No students to show."}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredSelectedFeeMembers.map((member) => (
                   <div
                     key={member.member || member.student || member.email}
                     className="flex flex-col gap-2 rounded-xl border border-slate-200 p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -2079,13 +3033,168 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       {member.paymentStatus === "VERIFIED"
                         ? `Paid • ${member.paymentMethod}`
                         : member.paymentStatus === "PENDING_MANUAL_REVIEW"
-                          ? "Pending verification"
+                          ? "Pending"
                           : "Unpaid"}
                     </span>
                   </div>
-                ))}
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BORROWING REPAYMENT MODAL */}
+      {repaymentBorrowing && (
+        <div className="modal-backdrop">
+          <div className="modal-panel max-h-[92vh] max-w-lg overflow-hidden p-0">
+            <div className="bg-[#4A0E17] px-5 py-5 text-white sm:px-7">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-[9px] font-black uppercase tracking-[0.2em] text-[#D4AF37]">
+                    Fund Borrowing
+                  </p>
+                  <h3 className="mt-1 text-lg font-black">
+                    {repaymentEditing ? "Edit repayment" : "Record repayment"}
+                  </h3>
+                  <p className="mt-1 text-[11px] text-rose-100/80">
+                    {repaymentBorrowing.sourceName}
+                  </p>
+                  <p className="mt-1 text-[11px] font-bold text-white">
+                    Borrowed for: {getBorrowingPurpose(repaymentBorrowing)}
+                  </p>
+                  {getBorrowingActivity(repaymentBorrowing) && (
+                    <p className="mt-0.5 text-[10px] text-rose-100/70">
+                      Activity: {getBorrowingActivity(repaymentBorrowing)}
+                    </p>
+                  )}
+                  {repaymentEditing && (
+                    <p className="mt-1 text-[10px] text-rose-100/70">
+                      Recorded: {formatDateTimeShort(repaymentEditing.date)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={closeRepaymentModal}
+                  className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20"
+                >
+                  ✕
+                </button>
               </div>
             </div>
+            <form
+              onSubmit={handleRepaymentSubmit}
+              className="space-y-4 px-5 py-5 sm:px-7"
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
+                    Principal
+                  </p>
+                  <p className="mt-0.5 font-black text-slate-800">
+                    ₱{formatPeso(repaymentBorrowing.principal)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2">
+                  <p className="text-[8px] font-black uppercase tracking-wide text-violet-500">
+                    {repaymentEditing
+                      ? "Current remaining balance"
+                      : "Remaining balance"}
+                  </p>
+                  <p className="mt-0.5 font-black text-[#4A0E17]">
+                    ₱{formatPeso(repaymentBorrowing.balance)}
+                  </p>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    Repayment amount <span className="text-rose-600">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRepaymentForm((current) => ({
+                        ...current,
+                        amount: formatAmountInput(
+                          repaymentMaxAmount.toFixed(2),
+                        ),
+                      }))
+                    }
+                    disabled={repaymentMaxAmount <= 0}
+                    className="rounded-md border border-[#4A0E17]/20 bg-white px-2 py-0.5 text-[9px] font-black uppercase tracking-wide text-[#4A0E17] transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    All
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={repaymentForm.amount}
+                  onChange={(event) =>
+                    setRepaymentForm((current) => ({
+                      ...current,
+                      amount: formatAmountInput(event.target.value),
+                    }))
+                  }
+                  placeholder="0.00"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-bold outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                />
+                <p className="mt-1 text-[9px] font-medium text-slate-400">
+                  Maximum for this repayment: ₱
+                  {formatPeso(repaymentMaxAmount)}
+                </p>
+              </div>
+              <label className="block text-[11px] font-bold text-slate-700">
+                Notes{" "}
+                <span className="font-normal text-slate-400">(optional)</span>
+                <input
+                  type="text"
+                  value={repaymentForm.notes}
+                  maxLength={500}
+                  onChange={(event) =>
+                    setRepaymentForm((current) => ({
+                      ...current,
+                      notes: event.target.value,
+                    }))
+                  }
+                  placeholder="Reference or remarks"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                />
+              </label>
+              <p className="rounded-xl border border-violet-100 bg-violet-50/60 px-3 py-2 text-[10px] font-semibold text-violet-700">
+                {repaymentEditing
+                  ? "The original recorded date and time stay unchanged."
+                  : "The current date and time will be recorded automatically."}{" "}
+                Repayments reduce the borrowing balance and restore the lender
+                dues collection when applicable.
+              </p>
+              <div className="flex flex-col-reverse gap-2 border-t border-slate-200 pt-4 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={closeRepaymentModal}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-bold text-slate-600 transition hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isRecordingRepayment}
+                  className="rounded-xl bg-[#4A0E17] px-5 py-2.5 font-black text-white shadow-sm transition hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isRecordingRepayment
+                    ? repaymentEditing
+                      ? "Saving..."
+                      : "Recording..."
+                    : repaymentEditing
+                      ? "Save changes"
+                      : "Record repayment"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -2105,19 +3214,20 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       Treasury Ledger
                     </p>
                     <h3 className="mt-0.5 text-lg font-black">
-                      Record Financial Entry
+                      {editingExpense ? "Edit Expense" : "Record Expense"}
                     </h3>
                     <p className="mt-0.5 text-[11px] text-rose-100/70">
-                      Record official collection income or organization
-                      expenses.
+                      {editingExpense
+                        ? "Update the expense details. Saving sends it back to adviser review."
+                        : "Log an organization disbursement. You can attach the receipt now or later."}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsTransactionModalOpen(false)}
+                  onClick={closeTransactionModal}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 text-xs font-black text-white transition hover:bg-white/20"
-                  aria-label="Close financial entry modal"
+                  aria-label="Close expense modal"
                 >
                   ✕
                 </button>
@@ -2130,355 +3240,74 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
             >
               <div className="space-y-5 p-5 sm:p-7">
                 <section>
-                  <div className="mb-2 flex items-center justify-between">
-                    <label className="font-black uppercase tracking-wider text-slate-500">
-                      Entry Type
-                    </label>
-                    <span className="text-[10px] text-slate-400">
-                      Choose how this affects the ledger
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTransactionForm({
-                          ...transactionForm,
-                          type: "income",
-                          title: "",
-                          category: "Membership Dues",
-                          amount: "",
-                          feeId: "",
-                        })
-                      }
-                      className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
-                        transactionForm.type === "income"
-                          ? "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/10"
-                          : "border-slate-200 bg-white hover:border-emerald-200 hover:bg-emerald-50/40"
-                      }`}
-                    >
-                      <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-lg font-black ${
-                          transactionForm.type === "income"
-                            ? "bg-emerald-600 text-white"
-                            : "bg-slate-100 text-slate-500"
-                        }`}
-                      >
-                        +
-                      </span>
-                      <span>
-                        <span className="block font-black text-slate-800">
-                          Income Entry
-                        </span>
-                        <span className="mt-0.5 block text-[10px] text-slate-500">
-                          Post verified dues revenue
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTransactionForm({
-                          ...transactionForm,
-                          type: "expense",
-                          title: "",
-                          category: "Events & Logistics",
-                          amount: "",
-                          feeId: "",
-                        })
-                      }
-                      className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
-                        transactionForm.type === "expense"
-                          ? "border-[#4A0E17] bg-rose-50 ring-2 ring-[#4A0E17]/10"
-                          : "border-slate-200 bg-white hover:border-rose-200 hover:bg-rose-50/40"
-                      }`}
-                    >
-                      <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-lg font-black ${
-                          transactionForm.type === "expense"
-                            ? "bg-[#4A0E17] text-white"
-                            : "bg-slate-100 text-slate-500"
-                        }`}
-                      >
-                        −
-                      </span>
-                      <span>
-                        <span className="block font-black text-slate-800">
-                          Expense Entry
-                        </span>
-                        <span className="mt-0.5 block text-[10px] text-slate-500">
-                          Record an official disbursement
-                        </span>
-                      </span>
-                    </button>
-                  </div>
-                </section>
-
-                {transactionForm.type === "income" && (
-                  <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 sm:p-5">
-                    <div className="mb-3">
-                      <p className="font-black text-emerald-950">
-                        Link an Active Collection
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-emerald-800/70">
-                        Only verified, unposted collections can be recognized as
-                        income.
-                      </p>
-                    </div>
-                    <label className="mb-1.5 block font-bold text-slate-700">
-                      Dues Collection <span className="text-rose-600">*</span>
-                    </label>
-                    <select
-                      required
-                      value={transactionForm.feeId}
-                      onChange={(event) => {
-                        const fee = activeFeeDrives.find(
-                          (item) => item._id === event.target.value,
-                        );
-                        const posted = transactions
-                          .filter(
-                            (entry) =>
-                              entry.type === "income" &&
-                              String(entry.fee?._id || entry.fee || "") ===
-                                event.target.value,
-                          )
-                          .reduce(
-                            (total, entry) => total + Number(entry.amount || 0),
-                            0,
-                          );
-                        setTransactionForm({
-                          ...transactionForm,
-                          feeId: event.target.value,
-                          title: fee ? `${fee.title} collection income` : "",
-                          category: "Membership Dues",
-                          amount: fee
-                            ? Math.max(
-                                0,
-                                Number(fee.collectedAmount || 0) - posted,
-                              ).toFixed(2)
-                            : "",
-                        });
-                      }}
-                      className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-3 font-bold text-slate-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10"
-                    >
-                      <option value="">Select active collection</option>
-                      {activeFeeDrives.map((fee) => (
-                        <option key={fee._id} value={fee._id}>
-                          {fee.title} · ₱{Number(fee.amount || 0).toFixed(2)}{" "}
-                          per student
-                        </option>
-                      ))}
-                    </select>
-
-                    {selectedIncomeFee && (
-                      <div className="mt-4 space-y-3">
-                        <div className="rounded-xl border border-emerald-200 bg-white p-3.5">
-                          <div className="flex items-start justify-between gap-3">
-                            <div>
-                              <p className="text-[9px] font-black uppercase tracking-[0.14em] text-emerald-700">
-                                Member Payment Progress
-                              </p>
-                              <p className="mt-1 text-sm font-black text-slate-900">
-                                {incomePaidMemberCount} /{" "}
-                                {incomeTargetMemberCount} members paid
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 flex-col items-end gap-1.5 sm:flex-row sm:items-center">
-                              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-black text-emerald-700">
-                                {incomeCollectionPercentage}%
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  refreshFeeDrives({
-                                    syncIncomeEntry: true,
-                                    notify: true,
-                                  })
-                                }
-                                disabled={isRefreshingCollections}
-                                className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[9px] font-black uppercase tracking-wide text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60"
-                              >
-                                {isRefreshingCollections
-                                  ? "Refreshing..."
-                                  : "Refresh payments"}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div
-                            className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100"
-                            role="progressbar"
-                            aria-label="Verified member payment progress"
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={incomeCollectionPercentage}
-                          >
-                            <div
-                              className="h-full rounded-full bg-emerald-600 transition-all duration-500"
-                              style={{
-                                width: `${incomeCollectionPercentage}%`,
-                              }}
-                            />
-                          </div>
-
-                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-bold text-slate-500">
-                            <span>
-                              {incomeNotVerifiedMemberCount} not yet verified
-                            </span>
-                            {incomePendingMemberCount > 0 && (
-                              <span className="text-amber-700">
-                                {incomePendingMemberCount} awaiting verification
-                              </span>
-                            )}
-                          </div>
-
-                          <div
-                            className={`mt-3 rounded-lg border px-3 py-2.5 text-[10px] font-semibold leading-relaxed ${
-                              isIncomeCollectionComplete
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                : selectedFeeAvailableIncome > 0
-                                  ? "border-amber-200 bg-amber-50 text-amber-900"
-                                  : "border-slate-200 bg-slate-50 text-slate-600"
-                            }`}
-                          >
-                            {isIncomeCollectionComplete ? (
-                              selectedFeeAvailableIncome > 0 ? (
-                                <>
-                                  All targeted members have paid. The remaining
-                                  verified amount of{" "}
-                                  <strong>
-                                    ₱{selectedFeeAvailableIncome.toFixed(2)}
-                                  </strong>{" "}
-                                  is ready to post.
-                                </>
-                              ) : (
-                                <>
-                                  All targeted members have paid, and all
-                                  verified collection income has already been
-                                  posted.
-                                </>
-                              )
-                            ) : selectedFeeAvailableIncome > 0 ? (
-                              <>
-                                This is a partial collection. Only the currently
-                                verified, unposted amount of{" "}
-                                <strong>
-                                  ₱{selectedFeeAvailableIncome.toFixed(2)}
-                                </strong>{" "}
-                                will be recorded now. Payments from the
-                                remaining {incomeNotVerifiedMemberCount} member
-                                {incomeNotVerifiedMemberCount === 1
-                                  ? ""
-                                  : "s"}{" "}
-                                are excluded until verified. When more members
-                                pay, refresh this progress and save another
-                                entry for only the new unposted amount; earlier
-                                ledger entries remain unchanged.
-                              </>
-                            ) : incomePaidMemberCount > 0 ? (
-                              <>
-                                All currently verified payments have already
-                                been posted. Wait for another member payment to
-                                be verified before creating a new income entry.
-                              </>
-                            ) : (
-                              <>
-                                No member payment has been verified yet, so
-                                there is no collection income available to post.
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-1">
-                          <div className="rounded-xl border border-emerald-100 bg-white p-2.5">
-                            <p className="text-[8px] font-black uppercase tracking-wide text-slate-400">
-                              Dues Amount
-                            </p>
-                            <p className="mt-1 font-black text-slate-800">
-                              ₱
-                              {Number(
-                                selectedIncomeFee.amount || 0,
-                              ).toFixed(2)}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
-                          <div className="grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-                            <div className="p-3">
-                              <p className="text-[9px] font-black uppercase tracking-wide text-slate-400">
-                                Verified Collection
-                              </p>
-                              <p className="mt-1 text-base font-black text-slate-900">
-                                ₱
-                                {Number(
-                                  selectedIncomeFee.collectedAmount || 0,
-                                ).toFixed(2)}
-                              </p>
-                            </div>
-                            <div className="p-3">
-                              <p className="text-[9px] font-black uppercase tracking-wide text-slate-400">
-                                Already Posted
-                              </p>
-                              <p className="mt-1 text-base font-black text-slate-700">
-                                ₱{selectedFeePostedIncome.toFixed(2)}
-                              </p>
-                            </div>
-                            <div className="bg-emerald-600 p-3 text-white">
-                              <p className="text-[9px] font-black uppercase tracking-wide text-emerald-100">
-                                Available to Post
-                              </p>
-                              <p className="mt-1 text-base font-black">
-                                ₱{selectedFeeAvailableIncome.toFixed(2)}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                {transactionForm.type === "expense" && (
-                  <section>
                     <div className="space-y-3">
                       <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
                         <p className="font-black text-amber-950">
                           Funding source
                         </p>
                         <p className="mt-0.5 text-[10px] text-amber-800/80">
-                          Select the dues collection from which this expense was
-                          paid.
+                          Choose the fund that will cover this disbursement.
                         </p>
-                        <label className="mt-3 mb-1.5 block font-bold text-slate-700">
-                          Collected dues source{" "}
-                          <span className="text-rose-600">*</span>
-                        </label>
-                        <select
-                          required
-                          value={transactionForm.fundingFeeId}
-                          onChange={(e) =>
-                            setTransactionForm({
-                              ...transactionForm,
-                              fundingFeeId: e.target.value,
-                            })
-                          }
-                          className="w-full rounded-xl border border-amber-200 bg-white px-3 py-3 font-bold text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10"
-                        >
-                          <option value="">Select collected dues</option>
-                          {activeFeeDrives
-                            .filter(
-                              (fee) => Number(fee.collectedAmount || 0) > 0,
-                            )
-                            .map((fee) => (
-                              <option key={fee._id} value={fee._id}>
-                                {fee.title} · ₱
-                                {Number(fee.collectedAmount || 0).toFixed(2)}{" "}
-                                collected
-                              </option>
-                            ))}
-                        </select>
+                        {transactionForm.fundingBorrowingId ? (
+                          <div className="mt-3 rounded-xl border border-amber-200 bg-white p-3">
+                            <p className="text-[8px] font-black uppercase tracking-wide text-amber-700">
+                              Borrowed funds
+                            </p>
+                            <p className="mt-1 text-sm font-black text-slate-800">
+                              {selectedFundingBorrowing?.sourceName ||
+                                "Borrowing"}
+                            </p>
+                            <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                              Borrowed for:{" "}
+                              {selectedFundingBorrowing
+                                ? getBorrowingPurpose(selectedFundingBorrowing)
+                                : "Organization funds"}
+                            </p>
+                            <p className="mt-1 text-[10px] font-bold text-amber-800">
+                              Maximum available: ₱
+                              {formatPeso(selectedBorrowingAvailable)}
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            <label className="mt-3 mb-1.5 block font-bold text-slate-700">
+                              Collected dues source{" "}
+                              <span className="text-rose-600">*</span>
+                            </label>
+                            <select
+                              required
+                              value={transactionForm.fundingFeeId}
+                              onChange={(e) =>
+                                setTransactionForm((current) => ({
+                                  ...current,
+                                  fundingFeeId: e.target.value,
+                                }))
+                              }
+                              className="w-full rounded-xl border border-amber-200 bg-white px-3 py-3 font-bold text-slate-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/10"
+                            >
+                              <option value="">Select collected dues</option>
+                              {activeFeeDrives
+                                .filter(
+                                  (fee) =>
+                                    Number(fee.availableAmount || 0) > 0 ||
+                                    String(fee._id) ===
+                                      String(transactionForm.fundingFeeId),
+                                )
+                                .map((fee) => (
+                                  <option key={fee._id} value={fee._id}>
+                                    {fee.title} · ₱
+                                    {formatPeso(fee.availableAmount)} available
+                                  </option>
+                                ))}
+                            </select>
+                            {selectedFundingFee && (
+                              <p className="mt-1 text-[9px] font-medium text-amber-800/80">
+                                Maximum available from this collection: ₱
+                                {formatPeso(selectedFundingFeeAvailable)}
+                              </p>
+                            )}
+                          </>
+                        )}
                       </div>
                       <div>
                         <label className="mb-1.5 block font-bold text-slate-700">
@@ -2488,13 +3317,12 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         <input
                           type="text"
                           required
-                          readOnly={transactionForm.type === "income"}
                           placeholder="e.g. General Assembly Refreshments"
                           value={transactionForm.title}
                           onChange={(e) =>
                             setTransactionForm({
                               ...transactionForm,
-                              title: e.target.value,
+                              title: capitalizeTitle(e.target.value),
                             })
                           }
                           className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10 read-only:bg-slate-50 read-only:text-slate-500"
@@ -2508,7 +3336,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                           </label>
                           <select
                             value={transactionForm.category}
-                            disabled={transactionForm.type === "income"}
                             onChange={(e) =>
                               setTransactionForm({
                                 ...transactionForm,
@@ -2535,44 +3362,29 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                             <span className="text-rose-600">*</span>
                           </label>
                           <input
-                            type="number"
-                            min="0.01"
-                            max={
-                              transactionForm.type === "income"
-                                ? selectedFeeAvailableIncome
-                                : undefined
-                            }
-                            step="0.01"
+                            type="text"
+                            inputMode="decimal"
                             required
                             placeholder="0.00"
                             value={transactionForm.amount}
                             onChange={(e) =>
                               setTransactionForm({
                                 ...transactionForm,
-                                amount: e.target.value,
+                                amount: formatAmountInput(e.target.value),
                               })
                             }
                             className="w-full rounded-xl border border-slate-200 px-3 py-2.5 font-bold outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
                           />
-                          {transactionForm.type === "income" &&
-                            selectedIncomeFee && (
-                              <p className="mt-1 text-[9px] font-medium text-slate-400">
-                                Maximum available: ₱
-                                {selectedFeeAvailableIncome.toFixed(2)}
-                              </p>
-                            )}
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
                           <label className="mb-1.5 block font-bold text-slate-700">
-                            Reference / OR No.{" "}
-                            <span className="text-rose-600">*</span>
+                            Reference / OR No. (optional)
                           </label>
                           <input
                             type="text"
-                            required
                             placeholder="e.g. OR-9901"
                             value={transactionForm.reference}
                             onChange={(e) =>
@@ -2586,12 +3398,10 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         </div>
                         <div>
                           <label className="mb-1.5 block font-bold text-slate-700">
-                            Receipt image{" "}
-                            <span className="text-rose-600">*</span>
+                            Receipt image (optional)
                           </label>
                           <input
                             type="file"
-                            required
                             accept="image/jpeg,image/png,image/webp"
                             onChange={(e) =>
                               setTransactionForm({
@@ -2602,7 +3412,9 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-[10px] outline-none file:mr-2 file:rounded-lg file:border-0 file:bg-rose-50 file:px-2 file:py-1 file:font-bold file:text-[#4A0E17]"
                           />
                           <p className="mt-1 text-[9px] text-slate-400">
-                            JPEG, PNG, or WebP · maximum 5 MB
+                            {editingExpense?.receiptImageUrl
+                              ? "The current receipt is kept unless you upload a new image."
+                              : "Attach it now or upload it later from the ledger."}
                           </p>
                         </div>
                         <div>
@@ -2626,17 +3438,16 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       </div>
                     </div>
                   </section>
-                )}
               </div>
 
               <div className="sticky bottom-0 flex flex-col-reverse gap-2 border-t border-slate-200 bg-white/95 px-5 py-4 backdrop-blur sm:flex-row sm:items-center sm:justify-between sm:px-7">
                 <p className="text-center text-[9px] text-slate-400 sm:text-left">
-                  Entries are saved to the official organization ledger.
+                  Expenses are saved to the official organization ledger.
                 </p>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsTransactionModalOpen(false)}
+                    onClick={closeTransactionModal}
                     className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-bold text-slate-600 transition hover:bg-slate-50 sm:flex-none"
                   >
                     Cancel
@@ -2645,16 +3456,20 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     type="submit"
                     disabled={
                       isSubmitting ||
-                      (transactionForm.type === "income" &&
-                        (!selectedIncomeFee ||
-                          selectedFeeAvailableIncome <= 0)) ||
-                      (transactionForm.type === "expense" &&
-                        (!transactionForm.fundingFeeId ||
-                          !transactionForm.receipt))
+                      !(
+                        transactionForm.fundingFeeId ||
+                        transactionForm.fundingBorrowingId
+                      )
                     }
                     className="flex-1 rounded-xl bg-[#4A0E17] px-5 py-2.5 font-black text-white shadow-sm transition hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
                   >
-                    {isSubmitting ? "Saving Entry..." : "Save Financial Entry"}
+                    {isSubmitting
+                      ? editingExpense
+                        ? "Saving Changes..."
+                        : "Saving Expense..."
+                      : editingExpense
+                        ? "Save Changes"
+                        : "Save Expense"}
                   </button>
                 </div>
               </div>

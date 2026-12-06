@@ -227,7 +227,7 @@ export default function LandingPage() {
               className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"
               aria-hidden
             />
-            Official OVPSAS Platform A.Y. 2025–2026 clearances now in progress
+            Official OVPSAS Platform A.Y. 2025-2026 clearances now in progress
           </span>
           <span className="opacity-80 font-mono text-[10px] tracking-widest uppercase">
             Marinduque State University • Boac, Marinduque
@@ -569,7 +569,7 @@ export default function LandingPage() {
                       somis.marsu.edu.ph • Live
                     </span>
                     <span className="hidden sm:inline text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#4a0e17] text-white">
-                      A.Y. 2025–2026
+                      A.Y. 2025-2026
                     </span>
                   </div>
 
@@ -1280,7 +1280,7 @@ export default function LandingPage() {
                           A.Y. / Semester
                         </span>
                         <span className="font-bold font-mono">
-                          2025–2026 • 1st Sem
+                          2025-2026 • 1st Sem
                         </span>
                       </div>
                       <div className="flex justify-between text-[11px]">
@@ -1584,7 +1584,7 @@ export default function LandingPage() {
               </p>
               <div className="flex items-center gap-2 text-[11px] font-semibold">
                 <span className="px-2.5 py-1 rounded-full bg-[#fdfbf6] border border-[#ece9e0] text-[#1a2332]">
-                  A.Y. 2025–2026
+                  A.Y. 2025-2026
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700">
                   ● Operational

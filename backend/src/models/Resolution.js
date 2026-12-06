@@ -9,6 +9,7 @@ const ACTIVITY_CATEGORIES = [
   "Fundraiser",
   "Sports & Recreation",
   "General Assembly / Meeting",
+  "Others",
 ];
 const TARGET_VENUES = [
   "AVR",
@@ -17,6 +18,7 @@ const TARGET_VENUES = [
   "Classroom",
   "Outdoor Grounds",
   "Off-Campus / Virtual",
+  "Others",
 ];
 const TARGET_AUDIENCES = [
   "Org Members Only",
@@ -57,6 +59,72 @@ const reviewSchema = new mongoose.Schema(
   { _id: false },
 );
 
+// One funding source and the amount allocated from it. Multiple rows are
+// allowed so a proposal can be funded by dues, org funds, and fundraisers.
+// `basis` tells the signatory chain whether the amount is already collected,
+// still expected, or manually declared. The remaining fields are a snapshot of
+// the computation (member count, collected, expected, rate) so reviewers can
+// expand the row and see how the amount was derived.
+const FUND_SOURCE_BASES = ["Collected", "Expected", "Manual", "Borrowed"];
+const FUND_SOURCE_TYPES = ["Dues", "Rate", "Manual", "Borrowed"];
+const BORROWED_FROM_TYPES = ["Dues", "External"];
+
+const fundSourceSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true, maxlength: 200 },
+    amount: { type: Number, required: true, min: 0, default: 0 },
+    basis: {
+      type: String,
+      enum: FUND_SOURCE_BASES,
+      default: "Manual",
+    },
+    sourceType: {
+      type: String,
+      enum: FUND_SOURCE_TYPES,
+      default: "Manual",
+    },
+    studentCount: { type: Number, min: 0, default: 0 },
+    collectedAmount: { type: Number, min: 0, default: 0 },
+    expectedCollection: { type: Number, min: 0, default: 0 },
+    ratePerStudent: { type: Number, min: 0, default: 0 },
+    // True for the row automatically derived from the resolution's dues plan.
+    linkedToDuesPlan: { type: Boolean, default: false },
+    // Borrowed source details. Borrowing can come from another dues collection
+    // or from an outside entity. The row amount is the principal.
+    borrowedFromType: {
+      type: String,
+      enum: BORROWED_FROM_TYPES,
+      default: null,
+    },
+    borrowedFromFee: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Fee",
+      default: null,
+    },
+    borrowedFromName: { type: String, trim: true, maxlength: 200, default: "" },
+    borrowedFromContact: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
+    borrowedFromReference: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
+    repaymentDueDate: { type: Date, default: null },
+    borrowingNotes: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: "",
+    },
+  },
+  { _id: false },
+);
+
 const activityProposalSchema = new mongoose.Schema(
   {
     proposalTitle: { type: String, required: true, trim: true, maxlength: 150 },
@@ -64,6 +132,23 @@ const activityProposalSchema = new mongoose.Schema(
       type: String,
       required: true,
       enum: ACTIVITY_CATEGORIES,
+    },
+    // Free-text detail used only when activityCategory === "Others".
+    activityCategoryOther: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+      validate: {
+        validator(value) {
+          return (
+            this.activityCategory !== "Others" ||
+            Boolean(String(value || "").trim())
+          );
+        },
+        message:
+          "Specify the activity category when Others is selected.",
+      },
     },
     projectObjectives: { type: String, required: true, trim: true },
     projectDescription: { type: String, required: true, trim: true },
@@ -74,6 +159,21 @@ const activityProposalSchema = new mongoose.Schema(
       required: true,
       enum: TARGET_VENUES,
     },
+    // Free-text detail used only when targetVenue === "Others".
+    targetVenueOther: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+      validate: {
+        validator(value) {
+          return (
+            this.targetVenue !== "Others" || Boolean(String(value || "").trim())
+          );
+        },
+        message: "Specify the target venue when Others is selected.",
+      },
+    },
     expectedAttendees: { type: Number, required: true, min: 0 },
     targetAudience: {
       type: String,
@@ -81,11 +181,48 @@ const activityProposalSchema = new mongoose.Schema(
       enum: TARGET_AUDIENCES,
     },
     totalBudgetAllocation: { type: Number, required: true, min: 0 },
-    sourceOfFunds: { type: String, required: true, trim: true, maxlength: 200 },
+    // Structured breakdown of the budget: one row per funding source.
+    // `sourceOfFunds`/`totalBudgetAllocation` stay as derived/legacy mirrors.
+    fundSources: { type: [fundSourceSchema], default: [] },
+    sourceOfFunds: { type: String, required: true, trim: true, maxlength: 500 },
     projectLeadPerson: { type: String, required: true, trim: true },
     projectLeadContact: { type: String, required: true, trim: true },
     // Hints fee linkage; optional guard for the fee-collection step.
     requiresFeeCollection: { type: Boolean, default: false },
+    // "collection" resolutions authorize a dues collection only, with no
+    // activity dates, venue, or attendees. Existing records default to
+    // "activity" so the original workflow is unchanged.
+    proposalType: {
+      type: String,
+      enum: ["activity", "collection"],
+      default: "activity",
+    },
+    // Dues collection plan captured with the resolution so the dues creation
+    // step can inherit the approved title, category, and per-student amount.
+    duesCollectionTitle: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
+    duesCollectionCategory: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
+    duesCollectionCategoryLabel: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
+    duesCollectionAmount: { type: Number, min: 0, default: 0 },
+    duesCollectionTargetYearLevel: {
+      type: String,
+      enum: ["All", "1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year+"],
+      default: "All",
+    },
     attachments: { type: [attachmentSchema], default: [] },
   },
   { _id: false },
@@ -113,7 +250,13 @@ const resolutionSchema = new mongoose.Schema(
       default: "",
     },
     seriesYear: { type: Number },
-    title: { type: String, required: true, trim: true, maxlength: 200 },
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+      uppercase: true,
+      maxlength: 200,
+    },
     subject: { type: String, trim: true, maxlength: 300, default: "" },
     whereasClauses: { type: [String], default: [] },
     // The full resolution text lives in the uploaded attachment; clauses are

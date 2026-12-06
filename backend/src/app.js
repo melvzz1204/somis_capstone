@@ -64,6 +64,8 @@ const paymentRoutes = require("./routes/paymentRoutes");
 const eventRoutes = require("./routes/eventRoutes");
 const meetingRoutes = require("./routes/meetingRoutes");
 const transactionRoutes = require("./routes/transactionRoutes");
+const borrowingRoutes = require("./routes/borrowingRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
 const announcementRoutes = require("./routes/announcementRoutes");
 
 const app = express();
@@ -133,6 +135,8 @@ app.use("/api/v1/payments", paymentRoutes);
 app.use("/api/v1/events", eventRoutes);
 app.use("/api/v1/meetings", meetingRoutes);
 app.use("/api/v1/transactions", transactionRoutes);
+app.use("/api/v1/borrowings", borrowingRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/announcements", announcementRoutes);
 app.use("/api/payments", paymentRoutes);
 

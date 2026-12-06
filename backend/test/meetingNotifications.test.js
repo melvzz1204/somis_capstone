@@ -22,6 +22,21 @@ test("new meetings start with an empty viewer list", async () => {
   assert.deepEqual(meeting.viewedBy, []);
 });
 
+test("meetings are not ended until the president ends them", async () => {
+  const meeting = new Meeting({
+    organization: new mongoose.Types.ObjectId(),
+    title: "General Assembly",
+    startDateTime: new Date("2026-10-01T01:00:00.000Z"),
+    endDateTime: new Date("2026-10-01T03:00:00.000Z"),
+    venue: "Gymnasium",
+    createdBy: new mongoose.Types.ObjectId(),
+  });
+
+  await meeting.validate();
+  assert.equal(meeting.endedAt, null);
+  assert.equal(meeting.endedBy, null);
+});
+
 test("students only see All Members and Students meetings", () => {
   const query = applyAudienceScope({}, { role: "student" });
   assert.deepEqual(query.audience, { $in: ["All Members", "Students"] });

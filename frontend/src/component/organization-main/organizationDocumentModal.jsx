@@ -8,6 +8,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { capitalizeTitle } from "../../util/textFormat";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 
@@ -100,7 +101,10 @@ export default function OrganizationDocumentModal({
 
   const handleFieldChange = (event) => {
     const { name, value } = event.target;
-    setForm((current) => ({ ...current, [name]: value }));
+    setForm((current) => ({
+      ...current,
+      [name]: name === "title" ? capitalizeTitle(value) : value,
+    }));
     setError("");
   };
 
@@ -318,20 +322,14 @@ export default function OrganizationDocumentModal({
                 >
                   Semester <span className="text-rose-600">*</span>
                 </label>
-                <select
+                <input
                   id="organization-document-semester"
                   name="semester"
                   value={form.semester}
-                  disabled
+                  readOnly
                   required
                   className="w-full rounded-md border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700"
-                >
-                  {SEMESTERS.map((semester) => (
-                    <option key={semester} value={semester}>
-                      {semester}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             </div>
 

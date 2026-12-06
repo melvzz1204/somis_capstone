@@ -91,6 +91,18 @@ const meetingSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    // Set when the organization president ends the meeting early. Ended
+    // meetings move to the Past tab immediately and stop accepting RSVPs,
+    // even if the scheduled end time is still in the future.
+    endedAt: {
+      type: Date,
+      default: null,
+    },
+    endedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   { timestamps: true },
 );

@@ -97,8 +97,8 @@ export default function TermsModal() {
             <p>
               Use SOMIS only for legitimate student organization purposes such
               as membership, meetings, resolutions, dues, and clearances. Any
-              misuse — including falsifying records, uploading false receipts,
-              or accessing accounts or data you are not authorized for — may
+              misuse, including falsifying records, uploading false receipts,
+              or accessing accounts or data you are not authorized for, may
               result in suspension of your account and disciplinary action under
               university policies.
             </p>
@@ -127,8 +127,8 @@ export default function TermsModal() {
           <section>
             <h3 className="font-bold text-slate-800">7. Accuracy of Records</h3>
             <p>
-              You certify that the information you provide — including identity,
-              enrollment details, and payment proofs — is true and correct.
+              You certify that the information you provide, including identity,
+              enrollment details, and payment proofs, is true and correct.
               Officers are accountable for the rosters, proposals, and reports
               they submit for review.
             </p>

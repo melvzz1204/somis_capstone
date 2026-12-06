@@ -239,6 +239,12 @@ function StudentInformation({ profile, membership }) {
   );
 }
 
+const formatAmount = (value) =>
+  `₱${Number(value || 0).toLocaleString("en-PH", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
 function RequirementList({ requirements }) {
   return (
     <section className="mt-[2mm] font-serif text-slate-950">
@@ -251,7 +257,16 @@ function RequirementList({ requirements }) {
             key={requirement.id}
             className="grid min-h-[16px] grid-cols-[1fr_auto] items-center gap-3 text-[9px] leading-tight"
           >
-            <span className="font-semibold">{requirement.label}</span>
+            <span className="font-semibold">
+              {requirement.label}
+              {requirement.id === "attendance-fines" &&
+                requirement.amountDue > 0 &&
+                !requirement.isSatisfied && (
+                  <span className="ml-1 font-bold text-rose-700">
+                    ({formatAmount(requirement.amountDue)})
+                  </span>
+                )}
+            </span>
             <span className="flex min-w-[38mm] items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <SelectionMark
@@ -478,6 +493,7 @@ export default function DigitalClearance({
   roster = [],
   fees = [],
   payments = [],
+  attendanceFines = [],
   academicYear = CLEARANCE_ACADEMIC_YEAR,
   isLoading = false,
   feeError = "",
@@ -490,7 +506,13 @@ export default function DigitalClearance({
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const { requirements, satisfiedCount, isCicsso, isCleared } =
-    getClearanceSummary(organization, fees, payments, academicYear);
+    getClearanceSummary(
+      organization,
+      fees,
+      payments,
+      academicYear,
+      attendanceFines,
+    );
   const signatories = {
     treasurer: findOfficer(roster, "Treasurer"),
     president: organization?.president || findOfficer(roster, "President"),
@@ -498,6 +520,7 @@ export default function DigitalClearance({
     dean: findOfficer(roster, "Department Dean"),
   };
   const dataError = [feeError, paymentError].filter(Boolean).join(" ");
+  const isDocumentCleared = isCleared && !dataError;
 
   useEffect(() => {
     const container = paperScrollRef.current;
@@ -558,7 +581,9 @@ export default function DigitalClearance({
         .trim()
         .replace(/[^a-z0-9-]+/gi, "-");
       const fileAcademicYear = academicYear.replace(/\s+/g, "");
-      const documentType = isCleared ? "Clearance" : "Clearance-Progress";
+      const documentType = isDocumentCleared
+        ? "Clearance"
+        : "Clearance-Progress";
       const organizationPrefix =
         getOrganizationClearanceConfig(organization).acronym;
       pdf.save(
@@ -581,7 +606,7 @@ export default function DigitalClearance({
         isLoading={isLoading}
         academicYear={academicYear}
         isCicsso={isCicsso}
-        isCleared={isCleared}
+        isCleared={isDocumentCleared}
         satisfiedCount={satisfiedCount}
         totalCount={requirements.length}
         requirements={requirements}
@@ -617,7 +642,7 @@ export default function DigitalClearance({
             <ClearanceCopy
               copyLabel="Student copy"
               isOfficeCopy={false}
-              isCleared={isCleared}
+              isCleared={isDocumentCleared}
               requirements={requirements}
               profile={studentProfile}
               membership={membership}
@@ -639,7 +664,7 @@ export default function DigitalClearance({
             <ClearanceCopy
               copyLabel={`${getOrganizationClearanceConfig(organization).acronym} copy`}
               isOfficeCopy={true}
-              isCleared={isCleared}
+              isCleared={isDocumentCleared}
               requirements={requirements}
               profile={studentProfile}
               membership={membership}

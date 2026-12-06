@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
+import { confirmDialog } from "../component/confirmModal";
+import { REJECTION_REASONS } from "../util/resolutionStatus";
 import ResolutionReview from "../component/organization-main/resolutionReview";
+import DueDateNotice from "../component/organization-main/dueDateNotice";
+import { SignatoryStatusText } from "../component/organization-main/signatoryStatusText";
 import {
   ActivityPlanIcon,
   AnnualReportIcon,
@@ -17,6 +22,14 @@ import {
   getEffectiveAcademicPeriod,
 } from "../util/academicPeriod";
 import { useUnreadMeetings } from "../util/useUnreadMeetings";
+import { useNotificationBadges } from "../util/useNotificationBadges";
+
+const TAB_BADGE_KEYS = {
+  resolutions: "resolutions",
+  dues: "dues",
+  "annual-report": "annualReport",
+  "activity-plan": "activityPlan",
+};
 
 const formatDueDate = (dateString) => {
   if (!dateString) return "N/A";
@@ -143,6 +156,12 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
   // Sub-tabs inside Dues Approval: only pending items need a decision, while
   // All and Rejected let the adviser review what was already acted on.
   const [feeView, setFeeView] = useState("pending");
+  // Expense disbursements awaiting adviser approval. Only non-dean advisers
+  // can review expenses, so dean portals keep this list empty.
+  const [expenses, setExpenses] = useState([]);
+  const [isLoadingExpenses, setIsLoadingExpenses] = useState(false);
+  const [expenseActionId, setExpenseActionId] = useState("");
+  const [expenseView, setExpenseView] = useState("pending");
 
   const toggleFeeDetails = (feeId) =>
     setExpandedFeeIds((current) => ({
@@ -150,7 +169,17 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       [feeId]: !current[feeId],
     }));
   // New-meeting notification badge; clears when the meeting is opened.
-  const { unreadCount: unreadMeetingCount } = useUnreadMeetings();
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "meetings") markAllViewed();
+    const badgeKey = TAB_BADGE_KEYS[tab];
+    if (badgeKey) markNotificationsSeen(badgeKey);
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -160,23 +189,36 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       API.get("/fees", { params: { includeArchived: "true" } }).catch(() => ({
         data: [],
       })),
+      !isDean
+        ? API.get("/transactions").catch(() => ({ data: [] }))
+        : Promise.resolve({ data: [] }),
     ])
-      .then(([currentUser, resolutionResponse, feesResponse]) => {
-        if (!mounted) return;
-        if (currentUser?.role !== portalRole) {
-          navigate("/", { replace: true });
-          return;
-        }
-        setUser(currentUser);
-        // The backend already scopes resolutions to this reviewer's stage.
-        setResolutions(
-          Array.isArray(resolutionResponse.data)
-            ? resolutionResponse.data
-            : [],
-        );
-        const feeData = feesResponse.data || feesResponse || [];
-        setFeeDrives(Array.isArray(feeData) ? feeData : []);
-      })
+      .then(
+        ([
+          currentUser,
+          resolutionResponse,
+          feesResponse,
+          expensesResponse,
+        ]) => {
+          if (!mounted) return;
+          if (currentUser?.role !== portalRole) {
+            navigate("/", { replace: true });
+            return;
+          }
+          setUser(currentUser);
+          // The backend already scopes resolutions to this reviewer's stage.
+          setResolutions(
+            Array.isArray(resolutionResponse.data)
+              ? resolutionResponse.data
+              : [],
+          );
+          const feeData = feesResponse.data || feesResponse || [];
+          setFeeDrives(Array.isArray(feeData) ? feeData : []);
+          const expenseData =
+            expensesResponse?.data || expensesResponse || [];
+          setExpenses(Array.isArray(expenseData) ? expenseData : []);
+        },
+      )
       .catch((error) => {
         if (mounted)
           setNotice(error.message || "Unable to load the dashboard.");
@@ -190,7 +232,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     return () => {
       mounted = false;
     };
-  }, [navigate, pendingStatus, portalRole]);
+  }, [isDean, navigate, pendingStatus, portalRole]);
 
   // A decision made in another tab/session leaves a stale copy in state, so
   // quietly reload the fee list on focus and while the Dues tab is open.
@@ -206,9 +248,47 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     }
   }, []);
 
+  const refreshExpenses = useCallback(async () => {
+    if (isDean) return;
+    setIsLoadingExpenses(true);
+    try {
+      const response = await API.get("/transactions", {
+        params: { _: Date.now() },
+      });
+      const expenseData = response.data || response || [];
+      setExpenses(Array.isArray(expenseData) ? expenseData : []);
+    } catch {
+      // Keep the current list if a background refresh fails.
+    } finally {
+      setIsLoadingExpenses(false);
+    }
+  }, [isDean]);
+
+  const refreshResolutions = useCallback(async () => {
+    try {
+      const response = await API.get("/resolutions");
+      setResolutions(Array.isArray(response.data) ? response.data : []);
+    } catch {
+      // Keep the current list if a background refresh fails.
+    }
+  }, []);
+
+  useRealtimeRefresh(
+    ["resolutions", "fees", "meetings", "transactions"],
+    () => {
+      refreshResolutions();
+      refreshFeeDrives();
+      refreshExpenses();
+    },
+    { organizationId: user?.organization?._id || user?.organization },
+  );
+
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === "visible") refreshFeeDrives();
+      if (document.visibilityState === "visible") {
+        refreshFeeDrives();
+        refreshExpenses();
+      }
     };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -216,7 +296,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [refreshFeeDrives]);
+  }, [refreshFeeDrives, refreshExpenses]);
 
   useEffect(() => {
     if (activeTab !== "dues") return undefined;
@@ -224,32 +304,54 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     return () => window.clearInterval(interval);
   }, [activeTab, refreshFeeDrives]);
 
+  useEffect(() => {
+    if (activeTab !== "expenses") return undefined;
+    const interval = window.setInterval(refreshExpenses, 15_000);
+    return () => window.clearInterval(interval);
+  }, [activeTab, refreshExpenses]);
+
   const handleFeeReview = async (fee, decision) => {
     const pendingChange =
-      fee.approvalStatus === "approved" ? null : fee.pendingDueDateChange;
+      fee.approvalStatus === "approved" || !fee.pendingDueDateChange?.dueDate
+        ? null
+        : fee.pendingDueDateChange;
     const isDueDateChange = Boolean(pendingChange);
     const feeLabel = fee.title || "this dues collection";
     let remarks = "";
     if (decision === "Rejected") {
-      const input = window.prompt(
-        isDueDateChange
-          ? `Reason for rejecting the due date change for "${feeLabel}":`
-          : `Reason for rejecting "${feeLabel}":`,
-      );
+      const input = await confirmDialog({
+        title: "Reject dues collection?",
+        message: isDueDateChange
+          ? `Provide a reason for rejecting the due date change for "${feeLabel}".`
+          : `Provide a reason for rejecting "${feeLabel}".`,
+        confirmLabel: "Reject",
+        tone: "danger",
+        prompt: {
+          label: "Reason",
+          placeholder: "Add details for the organization",
+          presets: REJECTION_REASONS,
+          required: true,
+          requiredMessage: "A rejection reason is required.",
+        },
+      });
       if (input === null) return;
       remarks = input.trim();
       if (!remarks) {
         setNotice("A rejection reason is required.");
         return;
       }
-    } else if (
-      !window.confirm(
-        isDueDateChange
+    } else {
+      const confirmed = await confirmDialog({
+        title: isDueDateChange
+          ? "Approve new due date?"
+          : "Approve dues collection?",
+        message: isDueDateChange
           ? `Approve the new due date (${formatDueDate(pendingChange.dueDate)}) for "${feeLabel}"? The current due date (${formatDueDate(fee.dueDate)}) stays until you approve.`
           : `Approve "${feeLabel}" for ₱${Number(fee.amount || 0).toFixed(2)}? Students will be able to pay once finalized.`,
-      )
-    ) {
-      return;
+        confirmLabel: "Approve",
+        tone: "info",
+      });
+      if (!confirmed) return;
     }
     setFeeActionId(fee._id);
     setNotice("");
@@ -267,6 +369,57 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       setNotice(error.message || "Unable to save the dues decision.");
     } finally {
       setFeeActionId("");
+    }
+  };
+
+  const handleExpenseReview = async (expense, decision) => {
+    let remarks = "";
+    if (decision === "reject") {
+      const input = await confirmDialog({
+        title: "Reject expense?",
+        message: `Provide a reason for rejecting “${expense.title}”.`,
+        confirmLabel: "Reject",
+        tone: "danger",
+        prompt: {
+          label: "Reason",
+          placeholder: "Add details for the organization",
+          presets: REJECTION_REASONS,
+          required: true,
+          requiredMessage: "A rejection reason is required.",
+        },
+      });
+      if (input === null) return;
+      remarks = input.trim();
+      if (!remarks) {
+        setNotice("A rejection reason is required.");
+        return;
+      }
+    } else {
+      const confirmed = await confirmDialog({
+        title: "Approve expense?",
+        message: `Approve “${expense.title}” for ₱${Number(expense.amount || 0).toLocaleString("en-PH", { minimumFractionDigits: 2 })}? This deducts it from the treasury balance.`,
+        confirmLabel: "Approve",
+        tone: "warning",
+      });
+      if (!confirmed) return;
+    }
+
+    setExpenseActionId(expense._id);
+    setNotice("");
+    try {
+      const response = await API.patch(
+        `/transactions/${expense._id}/review`,
+        { decision, remarks },
+      );
+      const updated = response.data || response;
+      setExpenses((current) =>
+        current.map((item) => (item._id === expense._id ? updated : item)),
+      );
+      setNotice(response.message || "Expense decision saved.");
+    } catch (error) {
+      setNotice(error.message || "Unable to save the expense decision.");
+    } finally {
+      setExpenseActionId("");
     }
   };
 
@@ -321,6 +474,18 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     return true;
   });
 
+  const pendingExpenseCount = expenses.filter(
+    (expense) => expense.status === "Pending",
+  ).length;
+  const reviewedExpenseCount = expenses.filter(
+    (expense) => expense.status && expense.status !== "Pending",
+  ).length;
+  const visibleExpenses = expenses.filter((expense) => {
+    if (expenseView === "pending") return expense.status === "Pending";
+    if (expenseView === "reviewed") return expense.status !== "Pending";
+    return true;
+  });
+
   const navItems = [
     { id: "overview", label: "Overview", icon: <DashboardIcon /> },
     {
@@ -328,7 +493,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
       label: "Resolution Review",
       shortLabel: "Resolutions",
       icon: <FileCheckIcon />,
-      count: pendingResolutionCount,
+      count: notificationCounts.resolutions,
     },
     ...(!isDean
       ? [
@@ -343,7 +508,14 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
             label: "Dues Approval",
             shortLabel: "Dues",
             icon: <FileCheckIcon />,
-            count: pendingFeeCount,
+            count: notificationCounts.dues,
+          },
+          {
+            id: "expenses",
+            label: "Expense Approval",
+            shortLabel: "Expenses",
+            icon: <FileCheckIcon />,
+            count: pendingExpenseCount,
           },
           {
             id: "meetings",
@@ -354,7 +526,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
           {
             id: "annual-report",
             label: "Accomplishment Report",
-            count: 0,
+            count: notificationCounts.annualReport,
             shortLabel: "Accomp. Report",
             icon: <AnnualReportIcon />,
           },
@@ -363,7 +535,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     {
       id: "activity-plan",
       label: "Organization Plan",
-      count: 0,
+      count: notificationCounts.activityPlan,
       shortLabel: "Org Plan",
       icon: <ActivityPlanIcon />,
     },
@@ -395,7 +567,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                   activeTab === item.id
                     ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -413,14 +585,8 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                 </span>
                 <span className="flex flex-1 items-center gap-2">
                   {item.label}
-                  {item.id === "resolutions" && (
-                    <NavCountBadge count={pendingResolutionCount} />
-                  )}
-                  {item.id === "meetings" && unreadMeetingCount > 0 && (
-                    <NavCountBadge count={unreadMeetingCount} />
-                  )}
-                  {item.id === "dues" && pendingFeeCount > 0 && (
-                    <NavCountBadge count={pendingFeeCount} />
+                  {item.count !== undefined && (
+                    <NavCountBadge count={item.count} />
                   )}
                 </span>
               </button>
@@ -473,7 +639,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={navItems}
           label={`${reviewerLabel} portal navigation`}
         />
@@ -517,9 +683,9 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Signatory Status
                   </p>
-                  <p className="text-xs font-bold leading-5 text-[#4A0E17]">
-                    President → Adviser → Dean → Director → OVPSAS
-                  </p>
+                  <SignatoryStatusText
+                    currentStage={isDean ? "dean" : "adviser"}
+                  />
                 </div>
               </div>
               <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
@@ -595,6 +761,202 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
             </div>
           )}
 
+          {!isDean && activeTab === "expenses" && (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="text-sm font-extrabold text-[#4A0E17]">
+                    Expense Approval
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={refreshExpenses}
+                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  The treasurer records organization disbursements. Your
+                  approval posts the expense to the ledger and deducts it from
+                  the treasury balance.
+                </p>
+              </div>
+
+              <div
+                className="flex flex-wrap gap-2"
+                role="tablist"
+                aria-label="Expense approval filters"
+              >
+                {[
+                  {
+                    id: "pending",
+                    label: "For Approval",
+                    count: pendingExpenseCount,
+                  },
+                  {
+                    id: "reviewed",
+                    label: "Reviewed",
+                    count: reviewedExpenseCount,
+                  },
+                  { id: "all", label: "All", count: expenses.length },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={expenseView === tab.id}
+                    onClick={() => setExpenseView(tab.id)}
+                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+                      expenseView === tab.id
+                        ? "bg-[#4A0E17] text-white shadow-sm"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {tab.label}{" "}
+                    <span
+                      className={`ml-0.5 ${
+                        expenseView === tab.id ? "opacity-80" : "opacity-70"
+                      }`}
+                    >
+                      ({tab.count})
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {isLoadingExpenses ? (
+                <p className="text-xs text-slate-500">Loading expenses...</p>
+              ) : visibleExpenses.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center">
+                  <p className="text-xs font-bold text-slate-700">
+                    {expenseView === "pending"
+                      ? "No expenses for approval"
+                      : expenseView === "reviewed"
+                        ? "No reviewed expenses yet"
+                        : "No expenses recorded"}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    {expenseView === "pending"
+                      ? "Expenses waiting for your decision will appear here."
+                      : expenseView === "reviewed"
+                        ? "Expenses you approved or rejected will appear here."
+                        : "Disbursements recorded by the treasurer will appear here."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {visibleExpenses.map((expense) => {
+                    const fundingLabel = expense.fundingFee?.title
+                      ? `Dues collection: ${expense.fundingFee.title}`
+                      : expense.fundingBorrowing?.sourceName
+                        ? `Borrowed funds: ${expense.fundingBorrowing.sourceName}`
+                        : "Funding source not available";
+                    const statusClass =
+                      expense.status === "Approved"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : expense.status === "Rejected"
+                          ? "border-rose-200 bg-rose-50 text-rose-700"
+                          : "border-amber-200 bg-amber-50 text-amber-800";
+                    return (
+                      <div
+                        key={expense._id}
+                        className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="truncate text-sm font-bold text-slate-800">
+                                {expense.title}
+                              </p>
+                              <span
+                                className={`rounded-md border px-2 py-0.5 text-[9px] font-black ${statusClass}`}
+                              >
+                                {expense.status}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] font-medium text-slate-500">
+                              <span className="font-bold text-[#4A0E17]">
+                                {expense.category}
+                              </span>{" "}
+                              • {formatDueDate(expense.date)}
+                            </p>
+                            <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                              {fundingLabel}
+                            </p>
+                            {expense.reference && (
+                              <p className="mt-1 text-[10px] font-medium text-slate-500">
+                                OR / Reference: {expense.reference}
+                              </p>
+                            )}
+                            {expense.receiptImageUrl && (
+                              <a
+                                href={expense.receiptImageUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-2 inline-flex rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                              >
+                                View receipt
+                              </a>
+                            )}
+                            {expense.status !== "Pending" &&
+                              expense.reviewedAt && (
+                                <p className="mt-2 text-[10px] text-slate-500">
+                                  Reviewed by{" "}
+                                  {expense.reviewedBy?.name || reviewerLabel} •{" "}
+                                  {formatDueDate(expense.reviewedAt)}
+                                </p>
+                              )}
+                            {expense.reviewRemarks && (
+                              <p className="mt-1 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-500">
+                                Remarks: {expense.reviewRemarks}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 flex-col items-end gap-2">
+                            <span className="text-base font-black text-slate-800">
+                              ₱
+                              {Number(expense.amount || 0).toLocaleString(
+                                "en-PH",
+                                { minimumFractionDigits: 2 },
+                              )}
+                            </span>
+                            {expense.status === "Pending" && (
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleExpenseReview(expense, "reject")
+                                  }
+                                  disabled={expenseActionId === expense._id}
+                                  className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-[10px] font-black text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleExpenseReview(expense, "approve")
+                                  }
+                                  disabled={expenseActionId === expense._id}
+                                  className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-black text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {expenseActionId === expense._id
+                                    ? "Saving..."
+                                    : "Approve"}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {!isDean && activeTab === "dues" && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
@@ -647,15 +1009,13 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                         : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    {tab.label}
+                    {tab.label}{" "}
                     <span
-                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
-                        feeView === tab.id
-                          ? "bg-white/20 text-white"
-                          : "bg-white text-slate-500"
+                      className={`ml-0.5 ${
+                        feeView === tab.id ? "opacity-80" : "opacity-70"
                       }`}
                     >
-                      {tab.count}
+                      ({tab.count})
                     </span>
                   </button>
                 ))}
@@ -688,8 +1048,10 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                     // another card, even if an id is missing.
                     const cardFeeId = fee._id || `dues-${idx}`;
                     // Approved takes precedence over a stale pending request.
+                    // Only a stored dueDate is a real pending request.
                     const pendingChange =
-                      fee.approvalStatus === "approved"
+                      fee.approvalStatus === "approved" ||
+                      !fee.pendingDueDateChange?.dueDate
                         ? null
                         : fee.pendingDueDateChange;
                     return (
@@ -726,6 +1088,7 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                                   : "Pending Adviser Approval"}
                           </span>
                         </div>
+                        <DueDateNotice fee={fee} />
                       </div>
                       {fee.description && (
                         <p className="text-xs text-slate-600 line-clamp-2">

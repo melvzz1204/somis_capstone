@@ -288,10 +288,11 @@ const listClassCollected = async (req, res) => {
       member: { $in: memberIds },
     })
       .select(
-        "member organization fee claimedAmount paymentMethod referenceNumber cashReceiptNumber cashNotes recordedBy paidAt status verificationMethod remitted remittedAt verifiedAt createdAt",
+        "member organization fee feeAllocations claimedAmount paymentMethod referenceNumber cashReceiptNumber cashNotes recordedBy paidAt status verificationMethod remitted remittedAt verifiedAt createdAt",
       )
       .populate("member", "name email idNumber role")
       .populate("fee", "title amount dueDate")
+      .populate("feeAllocations.fee", "title amount dueDate")
       .populate("recordedBy", "name")
       .sort({ createdAt: -1 })
       .lean();

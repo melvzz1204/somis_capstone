@@ -1,6 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { confirmDialog } from "../confirmModal";
 import MobileTabBar from "../mobileTabBar";
 
 // Sub-components
@@ -13,6 +15,7 @@ import {
 } from "./organizationDocumentIcons";
 import OrganizationDocumentWorkspace from "./organizationDocumentWorkspace";
 import SecretaryEvents from "./secretaryEvents";
+import AttendanceFinesManager from "./attendanceFinesManager";
 import MeetingList from "./meetingList";
 import LogoutButton from "../logoutButton";
 import NavCountBadge from "../navCountBadge";
@@ -21,6 +24,13 @@ import {
   getEffectiveAcademicPeriod,
 } from "../../util/academicPeriod";
 import { useUnreadMeetings } from "../../util/useUnreadMeetings";
+import { useNotificationBadges } from "../../util/useNotificationBadges";
+
+const TAB_BADGE_KEYS = {
+  resolutions: "resolutions",
+  "annual-report": "annualReport",
+  "activity-plan": "activityPlan",
+};
 
 // --- INLINE SVG ICON COMPONENTS ---
 const LayoutDashboardIcon = ({ className = "w-4 h-4" }) => (
@@ -83,6 +93,22 @@ const UsersIcon = ({ className = "w-4 h-4" }) => (
       strokeLinejoin="round"
       strokeWidth="2"
       d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"
+    />
+  </svg>
+);
+
+const FinesIcon = ({ className = "w-4 h-4" }) => (
+  <svg
+    className={className}
+    fill="none"
+    stroke="currentColor"
+    viewBox="0 0 24 24"
+  >
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2"
+      d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"
     />
   </svg>
 );
@@ -152,13 +178,18 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
   // back does not refetch or lose scroll/dialog state.
   const [eventsTabMounted, setEventsTabMounted] = useState(false);
 
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
   const selectTab = (tab) => {
     setActiveTab(tab);
     if (tab === "events") setEventsTabMounted(true);
+    if (tab === "meetings") markAllViewed();
+    const badgeKey = TAB_BADGE_KEYS[tab];
+    if (badgeKey) markNotificationsSeen(badgeKey);
   };
-
-  // New-meeting notification badge; clears when the meeting is opened.
-  const { unreadCount: unreadMeetingCount } = useUnreadMeetings();
 
   // Resolution workflow state
   const [isResolutionModalOpen, setIsResolutionModalOpen] = useState(false);
@@ -174,6 +205,69 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
     totalMembers: 0,
     attendanceRate: 0,
   });
+
+  // Reusable refresh so the secretary sees a rejection (and its comment button)
+  // as soon as they return to the tab, without a full page reload.
+  const refreshResolutions = useCallback(async () => {
+    try {
+      const res = await API.get("/resolutions");
+      const data = res.data || [];
+      setResolutions(Array.isArray(data) ? data : []);
+      setResolutionNotice("");
+    } catch (err) {
+      setResolutionNotice(err.message || "Unable to load resolutions.");
+    }
+  }, []);
+
+  const refreshMembers = useCallback(async () => {
+    try {
+      const endpoint = orgId ? `/orgmembers?org=${orgId}` : "/orgmembers";
+      const res = await API.get(endpoint);
+      const membersData = Array.isArray(res)
+        ? res
+        : res?.data || res?.members || [];
+      const activeMembersData = membersData.filter((member) => {
+        const role = String(member?.role || "")
+          .trim()
+          .toLowerCase();
+        return role !== "faculty adviser" && role !== "department dean";
+      });
+      const totalMembers = activeMembersData.length;
+      setStats((previous) => ({
+        ...previous,
+        totalMembers,
+        attendanceRate:
+          totalMembers > 0
+            ? Math.min(100, Math.round(80 + (totalMembers % 20)))
+            : 0,
+      }));
+    } catch {
+      // A background refresh must not interrupt the current view.
+    }
+  }, [orgId]);
+
+  useRealtimeRefresh(
+    ["resolutions", "orgmembers", "fees"],
+    () => {
+      refreshResolutions();
+      refreshMembers();
+    },
+    { organizationId: orgId },
+  );
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === "visible" &&
+        activeTab === "resolutions"
+      ) {
+        refreshResolutions();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibility);
+  }, [activeTab, refreshResolutions]);
 
   useEffect(() => {
     const profileRequest = window.setTimeout(async () => {
@@ -298,12 +392,13 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
   };
 
   const handleResubmitResolution = async (resolution) => {
-    if (
-      !window.confirm(
-        `Reopen "${resolution.title}" for revision? It returns to Draft and will be submitted as a resubmission (RE) of the original filing.`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Reopen resolution?",
+      message: `Reopen "${resolution.title}" for revision? It returns to Draft and will be submitted as a resubmission (RE) of the original filing.`,
+      confirmLabel: "Reopen",
+      tone: "warning",
+    });
+    if (!confirmed) return;
     setResubmittingResolutionId(resolution._id);
     setResolutionNotice("");
     try {
@@ -328,12 +423,14 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
     }
   };
 
-  const handleDeleteResolution = async (resolution) => {    if (
-      !window.confirm(
-        `Delete "${resolution.title}"? This cannot be undone.`,
-      )
-    )
-      return;
+  const handleDeleteResolution = async (resolution) => {
+    const confirmed = await confirmDialog({
+      title: "Delete resolution?",
+      message: `Delete "${resolution.title}"? This cannot be undone.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     setDeletingResolutionId(resolution._id);
     setResolutionNotice("");
     try {
@@ -404,14 +501,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "resolutions" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Resolutions</span>
-              <NavCountBadge
-                count={
-                  resolutions.filter(
-                    (resolution) =>
-                      !["Adopted", "Rejected"].includes(resolution.status),
-                  ).length
-                }
-              />
+              <NavCountBadge count={notificationCounts.resolutions} />
             </button>
 
             <button
@@ -426,6 +516,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Accomplishment Report</span>
+              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
 
             <button
@@ -440,6 +531,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "activity-plan" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Organization Plan</span>
+              <NavCountBadge count={notificationCounts.activityPlan} />
             </button>
 
             <button
@@ -454,6 +546,20 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 className={`w-4 h-4 ${activeTab === "events" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Events</span>
+            </button>
+
+            <button
+              onClick={() => selectTab("attendance-fines")}
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
+                activeTab === "attendance-fines"
+                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
+                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              }`}
+            >
+              <FinesIcon
+                className={`w-4 h-4 ${activeTab === "attendance-fines" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
+              />
+              <span>Attendance Fines</span>
             </button>
 
             <button
@@ -549,28 +655,32 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
               id: "resolutions",
               label: "Resolutions",
               icon: <ResolutionIcon />,
-              count: resolutions.filter(
-                (resolution) =>
-                  !["Adopted", "Rejected"].includes(resolution.status),
-              ).length,
+              count: notificationCounts.resolutions,
             },
             {
               id: "annual-report",
               label: "Accomplishment Report",
               shortLabel: "Accomp. Report",
               icon: <AnnualReportIcon />,
+              count: notificationCounts.annualReport,
             },
             {
               id: "activity-plan",
               label: "Organization Plan",
               shortLabel: "Org Plan",
               icon: <ActivityPlanIcon />,
+              count: notificationCounts.activityPlan,
             },
             {
               id: "events",
               label: "Events",
               icon: <CalendarIcon />,
-              count: 0,
+            },
+            {
+              id: "attendance-fines",
+              label: "Attendance Fines",
+              shortLabel: "Fines",
+              icon: <FinesIcon />,
             },
             {
               id: "meetings",
@@ -578,7 +688,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
               icon: <MeetingIcon />,
               count: unreadMeetingCount > 0 ? unreadMeetingCount : undefined,
             },
-            { id: "roster", label: "Roster", icon: <UsersIcon />, count: 0 },
+            { id: "roster", label: "Roster", icon: <UsersIcon /> },
           ]}
         />
 
@@ -696,6 +806,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 onSubmit={handleSubmitResolution}
                 onResubmit={handleResubmitResolution}
                 onDelete={handleDeleteResolution}
+                onRefresh={refreshResolutions}
               />
             </div>
           )}
@@ -725,6 +836,8 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
               />
             </div>
           )}
+
+          {activeTab === "attendance-fines" && <AttendanceFinesManager />}
 
           {/* TAB CONTENT: MEETINGS */}
           {activeTab === "meetings" && <MeetingList />}

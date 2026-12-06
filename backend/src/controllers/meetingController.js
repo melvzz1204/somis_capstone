@@ -373,6 +373,42 @@ exports.updateMeeting = async (req, res) => {
   }
 };
 
+// Ends a meeting early. The scheduled end time is kept for the record, but the
+// meeting immediately counts as Past and stops accepting RSVPs.
+exports.endMeeting = async (req, res) => {
+  try {
+    const meeting = await Meeting.findOne({
+      _id: req.params.id,
+      organization: getOrganizationId(req),
+    });
+    if (!meeting) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Meeting not found." });
+    }
+
+    if (!meeting.endedAt) {
+      meeting.endedAt = new Date();
+      meeting.endedBy = req.user._id;
+      await meeting.save();
+    }
+
+    const populatedMeeting = await populateMeeting(
+      Meeting.findById(meeting._id),
+    );
+    return res.json({
+      success: true,
+      message: "Meeting ended successfully.",
+      data: populatedMeeting,
+    });
+  } catch (error) {
+    console.error("Error ending meeting:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not end the meeting." });
+  }
+};
+
 exports.deleteMeeting = async (req, res) => {
   try {
     const meeting = await Meeting.findOneAndDelete({
@@ -404,6 +440,7 @@ exports.getUnreadCount = async (req, res) => {
 
     const query = {
       organization,
+      endedAt: null,
       endDateTime: { $gte: new Date() },
       viewedBy: { $ne: req.user._id },
     };
@@ -417,6 +454,39 @@ exports.getUnreadCount = async (req, res) => {
     return res
       .status(500)
       .json({ success: false, message: "Could not fetch notifications." });
+  }
+};
+
+// Marks every visible unread meeting as viewed, so clicking the Meetings tab
+// clears the badge without opening each meeting.
+exports.markAllMeetingsViewed = async (req, res) => {
+  try {
+    const organization = getOrganizationId(req);
+    if (!organization) {
+      return res.json({ success: true, data: { updated: 0 } });
+    }
+
+    const query = {
+      organization,
+      endedAt: null,
+      endDateTime: { $gte: new Date() },
+      viewedBy: { $ne: req.user._id },
+    };
+    applyAudienceScope(query, req.user);
+    const scopedQuery = await applyAcademicScope(query, req.user, organization);
+    const result = await Meeting.updateMany(scopedQuery, {
+      $addToSet: { viewedBy: req.user._id },
+    });
+
+    return res.json({
+      success: true,
+      data: { updated: result.modifiedCount || 0 },
+    });
+  } catch (error) {
+    console.error("Error marking all meetings as viewed:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not update notifications." });
   }
 };
 
@@ -472,7 +542,10 @@ exports.joinMeeting = async (req, res) => {
         .status(404)
         .json({ success: false, message: "Meeting not found." });
     }
-    if (new Date(meeting.endDateTime).getTime() < Date.now()) {
+    if (
+      meeting.endedAt ||
+      new Date(meeting.endDateTime).getTime() < Date.now()
+    ) {
       return res.status(400).json({
         success: false,
         message: "This meeting has already ended.",

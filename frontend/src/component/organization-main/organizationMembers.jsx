@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { confirmDialog } from "../confirmModal";
 import {
   applySectionPrefix,
   getSectionPrefix,
@@ -252,6 +254,11 @@ export default function OrganizationMembers({
       setIsLoading(false);
     }
   }, [isMemberDirectory]);
+
+  useRealtimeRefresh(["orgmembers"], fetchMembers, {
+    organizationId:
+      org?._id || org || user?.organization?._id || user?.organization || "",
+  });
 
   async function fetchPrograms(collegeName) {
     setIsLoadingPrograms(true);
@@ -722,12 +729,13 @@ export default function OrganizationMembers({
 
   // Delete Member
   const handleDeleteOfficer = async (id) => {
-    if (
-      !window.confirm(
-        `Are you sure you want to remove this ${recordLabel.toLowerCase()}?`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: `Remove ${recordLabel.toLowerCase()}?`,
+      message: `Are you sure you want to remove this ${recordLabel.toLowerCase()}?`,
+      confirmLabel: "Remove",
+      tone: "danger",
+    });
+    if (!confirmed) return;
 
     try {
       const response = await API.delete(`/orgmembers/${id}`);
@@ -1397,7 +1405,7 @@ export default function OrganizationMembers({
                 >
                   {officers.map((officer) => (
                     <option key={officer._id} value={officer._id}>
-                      {officer.name} — {officer.role} ({officer.email})
+                      {officer.name} · {officer.role} ({officer.email})
                     </option>
                   ))}
                 </select>

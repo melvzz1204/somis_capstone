@@ -5,8 +5,10 @@ const {
   REVIEW_RULES,
   REQUIRE_MEETING_ALREADY_OCCURRED,
   buildActivityProposal,
+  getRejectionCommentError,
   parseJsonArray,
   parseJsonObject,
+  validateDuesPlan,
   formatResubmissionNumber,
   stripResubmissionSuffix,
 } = require("../src/controllers/resolutionController");
@@ -19,6 +21,15 @@ test("REVIEW_RULES defines the president, adviser, dean, director, and OVPSAS st
     "director",
     "org_admin",
   ]);
+});
+
+test("a rejection requires a comment", () => {
+  assert.equal(
+    getRejectionCommentError("Rejected", "   "),
+    "Add a comment explaining the rejection.",
+  );
+  assert.equal(getRejectionCommentError("Rejected", "Fix the budget"), "");
+  assert.equal(getRejectionCommentError("Approved", ""), "");
 });
 
 test("president review moves a submitted resolution to adviser review", () => {
@@ -98,6 +109,279 @@ test("buildActivityProposal coerces numbers, trims funds, and attaches files", (
   assert.equal(proposal.requiresFeeCollection, true);
   assert.equal(proposal.unknownField, undefined);
   assert.deepEqual(proposal.attachments, attachments);
+});
+
+test("buildActivityProposal keeps multiple funding sources one per line", () => {
+  const proposal = buildActivityProposal({
+    sourceOfFunds: "  Org funds \n\n Dues Collection: X \n ",
+  });
+
+  assert.equal(proposal.sourceOfFunds, "Org funds\nDues Collection: X");
+});
+
+test("buildActivityProposal derives names and total from fundSources", () => {
+  const proposal = buildActivityProposal({
+    fundSources: [
+      {
+        name: "  Organization funds ",
+        amount: "600.456",
+        basis: "Collected",
+        sourceType: "Dues",
+        studentCount: "405",
+        collectedAmount: "1,000.50",
+        expectedCollection: 194400,
+        ratePerStudent: 480,
+      },
+      { name: "Dues Collection: X", amount: 400, basis: "Expected" },
+      { name: "", amount: 999 },
+    ],
+  });
+
+  assert.deepEqual(proposal.fundSources, [
+    {
+      name: "Organization funds",
+      amount: 600.46,
+      basis: "Collected",
+      sourceType: "Dues",
+      studentCount: 405,
+      collectedAmount: 1000.5,
+      expectedCollection: 194400,
+      ratePerStudent: 480,
+    },
+    {
+      name: "Dues Collection: X",
+      amount: 400,
+      basis: "Expected",
+      sourceType: "Manual",
+      studentCount: 0,
+      collectedAmount: 0,
+      expectedCollection: 0,
+      ratePerStudent: 0,
+    },
+  ]);
+  assert.equal(
+    proposal.sourceOfFunds,
+    "Organization funds\nDues Collection: X",
+  );
+  assert.equal(proposal.totalBudgetAllocation, 1000.46);
+});
+
+test("buildActivityProposal keeps the collection-only type and target year", () => {
+  const proposal = buildActivityProposal({
+    proposalType: "collection",
+    requiresFeeCollection: true,
+    duesCollectionTitle: "CICSSO Fee",
+    duesCollectionCategory: "organization_fee",
+    duesCollectionAmount: 480,
+    duesCollectionTargetYearLevel: "2nd Year",
+  });
+
+  assert.equal(proposal.proposalType, "collection");
+  assert.equal(proposal.requiresFeeCollection, true);
+  assert.equal(proposal.duesCollectionTargetYearLevel, "2nd Year");
+});
+
+test("buildActivityProposal defaults to an activity proposal", () => {
+  const proposal = buildActivityProposal({});
+  assert.equal(proposal.proposalType, "activity");
+  assert.equal(proposal.duesCollectionTargetYearLevel, "All");
+});
+
+test("buildActivityProposal normalizes a borrowed funding source", () => {
+  const lenderFee = "64b7f9c2a1d3e4f5a6b7c8d9";
+  const proposal = buildActivityProposal({
+    fundSources: [
+      {
+        name: "Borrowed from Intrams Fee",
+        amount: "5,000",
+        basis: "Borrowed",
+        sourceType: "Borrowed",
+        borrowedFromType: "Dues",
+        borrowedFromFee: lenderFee,
+        repaymentDueDate: "2026-06-30",
+        borrowingNotes: "  Repay after the summit. ",
+      },
+      {
+        name: "Borrowed from Alumni Association",
+        amount: 2500,
+        sourceType: "Borrowed",
+        borrowedFromType: "External",
+        borrowedFromName: " Alumni Association ",
+        repaymentDueDate: "2026-07-15",
+      },
+    ],
+  });
+
+  const [duesBorrowing, externalBorrowing] = proposal.fundSources;
+  assert.equal(duesBorrowing.basis, "Borrowed");
+  assert.equal(duesBorrowing.sourceType, "Borrowed");
+  assert.equal(duesBorrowing.borrowedFromType, "Dues");
+  assert.equal(String(duesBorrowing.borrowedFromFee), lenderFee);
+  assert.equal(duesBorrowing.borrowingNotes, "Repay after the summit.");
+  assert.equal(
+    duesBorrowing.repaymentDueDate.toISOString(),
+    new Date("2026-06-30").toISOString(),
+  );
+
+  assert.equal(externalBorrowing.borrowedFromType, "External");
+  assert.equal(externalBorrowing.borrowedFromFee, null);
+  assert.equal(externalBorrowing.borrowedFromName, "Alumni Association");
+  assert.equal(proposal.totalBudgetAllocation, 7500);
+});
+
+test("an unknown funding source type falls back to Manual", () => {
+  const proposal = buildActivityProposal({
+    fundSources: [
+      { name: "Organization funds", amount: 100, sourceType: "Guessed" },
+    ],
+  });
+
+  assert.equal(proposal.fundSources[0].sourceType, "Manual");
+});
+
+test("an unknown funding basis falls back to Manual", () => {
+  const proposal = buildActivityProposal({
+    fundSources: [
+      { name: "Organization funds", amount: 100, basis: "Guessed" },
+      { name: "Fundraising", amount: 50 },
+    ],
+  });
+
+  assert.deepEqual(
+    proposal.fundSources.map((row) => row.basis),
+    ["Manual", "Manual"],
+  );
+});
+
+test("buildActivityProposal accepts comma-formatted funding amounts", () => {
+  const proposal = buildActivityProposal({
+    fundSources: [
+      { name: "Organization funds", amount: "1,250.50" },
+      { name: "Fundraising", amount: "2,000" },
+    ],
+  });
+
+  assert.deepEqual(proposal.fundSources, [
+    {
+      name: "Organization funds",
+      amount: 1250.5,
+      basis: "Manual",
+      sourceType: "Manual",
+      studentCount: 0,
+      collectedAmount: 0,
+      expectedCollection: 0,
+      ratePerStudent: 0,
+    },
+    {
+      name: "Fundraising",
+      amount: 2000,
+      basis: "Manual",
+      sourceType: "Manual",
+      studentCount: 0,
+      collectedAmount: 0,
+      expectedCollection: 0,
+      ratePerStudent: 0,
+    },
+  ]);
+  assert.equal(proposal.totalBudgetAllocation, 3250.5);
+});
+
+test("legacy funding names put the stored total on the first source", () => {
+  const proposal = buildActivityProposal({
+    sourceOfFunds: "Organization funds\nFundraising",
+    totalBudgetAllocation: "1500",
+  });
+
+  assert.deepEqual(proposal.fundSources, [
+    { name: "Organization funds", amount: 1500, basis: "Manual" },
+    { name: "Fundraising", amount: 0, basis: "Manual" },
+  ]);
+  assert.equal(proposal.totalBudgetAllocation, 1500);
+});
+
+test("buildActivityProposal keeps the dues plan only when required", () => {
+  const proposal = buildActivityProposal({
+    requiresFeeCollection: true,
+    duesCollectionTitle: "  Intrams 2026  ",
+    duesCollectionCategory: " intrams_fee ",
+    duesCollectionCategoryLabel: " CICSSO Intrams Fee ",
+    duesCollectionAmount: "100.456",
+  });
+
+  assert.equal(proposal.duesCollectionTitle, "Intrams 2026");
+  assert.equal(proposal.duesCollectionCategory, "intrams_fee");
+  assert.equal(proposal.duesCollectionCategoryLabel, "CICSSO Intrams Fee");
+  assert.equal(proposal.duesCollectionAmount, 100.46);
+});
+
+test("buildActivityProposal clears the dues plan when not required", () => {
+  const proposal = buildActivityProposal({
+    requiresFeeCollection: false,
+    duesCollectionTitle: "Intrams 2026",
+    duesCollectionCategory: "intrams_fee",
+    duesCollectionAmount: 100,
+  });
+
+  assert.equal(proposal.duesCollectionTitle, "");
+  assert.equal(proposal.duesCollectionCategory, "");
+  assert.equal(proposal.duesCollectionAmount, 0);
+});
+
+test("validateDuesPlan requires a complete plan", () => {
+  assert.equal(
+    validateDuesPlan({ requiresFeeCollection: true }),
+    "Enter the dues collection title.",
+  );
+  assert.equal(
+    validateDuesPlan({
+      requiresFeeCollection: true,
+      duesCollectionTitle: "Intrams 2026",
+    }),
+    "Select a dues collection category.",
+  );
+  assert.equal(
+    validateDuesPlan({
+      requiresFeeCollection: true,
+      duesCollectionTitle: "Intrams 2026",
+      duesCollectionCategory: "others",
+    }),
+    "Specify the fee category when Others is selected.",
+  );
+  assert.equal(
+    validateDuesPlan({
+      requiresFeeCollection: true,
+      duesCollectionTitle: "Intrams 2026",
+      duesCollectionCategory: "intrams_fee",
+    }),
+    "Enter the dues collection amount per student.",
+  );
+  assert.equal(
+    validateDuesPlan({
+      requiresFeeCollection: true,
+      duesCollectionTitle: "Intrams 2026",
+      duesCollectionCategory: "others",
+      duesCollectionCategoryLabel: "Cultural Fee",
+      duesCollectionAmount: 100,
+    }),
+    "",
+  );
+  assert.equal(validateDuesPlan({ requiresFeeCollection: false }), "");
+});
+
+test("buildActivityProposal keeps the dues-linked marker", () => {
+  const proposal = buildActivityProposal({
+    fundSources: [
+      {
+        name: "Intrams 2026",
+        amount: 40500,
+        basis: "Expected",
+        sourceType: "Rate",
+        linkedToDuesPlan: true,
+      },
+    ],
+  });
+
+  assert.equal(proposal.fundSources[0].linkedToDuesPlan, true);
 });
 
 test("buildActivityProposal defaults requiresFeeCollection to false", () => {

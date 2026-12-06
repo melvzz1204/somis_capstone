@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { capitalizeTitle } from "../../util/textFormat";
+import { confirmDialog } from "../confirmModal";
 import {
   PAST,
   UPCOMING,
@@ -76,6 +79,7 @@ export default function MeetingManager() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [deletingId, setDeletingId] = useState("");
+  const [endingId, setEndingId] = useState("");
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState(UPCOMING);
   const [now, setNow] = useState(() => new Date().getTime());
@@ -86,6 +90,7 @@ export default function MeetingManager() {
   const [attendanceJoins, setAttendanceJoins] = useState([]);
   const [attendanceChecks, setAttendanceChecks] = useState({});
   const [attendanceSearch, setAttendanceSearch] = useState("");
+  const [attendanceFilter, setAttendanceFilter] = useState("All");
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [isAttendanceSaving, setIsAttendanceSaving] = useState(false);
   // Section suggestions for the optional section target.
@@ -131,6 +136,8 @@ export default function MeetingManager() {
     return () => window.clearTimeout(request);
   }, []);
 
+  useRealtimeRefresh(["meetings"], loadMeetings);
+
   // Keep the Upcoming/Past tabs in sync as meetings end over time.
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date().getTime()), 60000);
@@ -140,7 +147,10 @@ export default function MeetingManager() {
   const updateField = (event) =>
     setForm((current) => ({
       ...current,
-      [event.target.name]: event.target.value,
+      [event.target.name]:
+        event.target.name === "title"
+          ? capitalizeTitle(event.target.value)
+          : event.target.value,
     }));
 
   const resetForm = () => {
@@ -210,7 +220,13 @@ export default function MeetingManager() {
   };
 
   const deleteMeeting = async (meeting) => {
-    if (!window.confirm(`Delete the meeting “${meeting.title}”?`)) return;
+    const confirmed = await confirmDialog({
+      title: "Delete meeting?",
+      message: `Delete the meeting “${meeting.title}”?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     setDeletingId(meeting._id);
     try {
       await API.delete(`/meetings/${meeting._id}`);
@@ -225,6 +241,33 @@ export default function MeetingManager() {
     }
   };
 
+  // Ends the meeting early: members can no longer join, and the meeting moves
+  // to the Past tab immediately instead of waiting for its scheduled end.
+  const endMeeting = async (meeting) => {
+    if (meeting.endedAt) return;
+    const confirmed = await confirmDialog({
+      title: "End meeting now?",
+      message: `End “${meeting.title}” now? Members can no longer join, and the meeting will move to Past.`,
+      confirmLabel: "End meeting",
+      tone: "warning",
+    });
+    if (!confirmed) return;
+    setEndingId(meeting._id);
+    setError("");
+    try {
+      const response = await API.patch(`/meetings/${meeting._id}/end`);
+      const updated = response.data || response;
+      setMeetings((current) =>
+        current.map((item) => (item._id === meeting._id ? updated : item)),
+      );
+      showToast("Meeting ended successfully.", "success");
+    } catch (requestError) {
+      setError(requestError.message || "Unable to end the meeting.");
+    } finally {
+      setEndingId("");
+    }
+  };
+
   const { upcoming: upcomingMeetings = [], past: pastMeetings = [] } = useMemo(
     () => partitionMeetingsByStatus(meetings, now),
     [meetings, now],
@@ -236,6 +279,7 @@ export default function MeetingManager() {
     setAttendanceJoins([]);
     setAttendanceChecks({});
     setAttendanceSearch("");
+    setAttendanceFilter("All");
     setIsAttendanceLoading(true);
     try {
       const [rosterResponse, attendanceResponse] = await Promise.all([
@@ -243,10 +287,18 @@ export default function MeetingManager() {
         API.get(`/meetings/${meeting._id}/attendance`),
       ]);
       const roster = Array.isArray(rosterResponse) ? rosterResponse : [];
-      const eligible = roster.filter(
-        (member) =>
-          !["Faculty Adviser", "Department Dean"].includes(member.role),
-      );
+      const eligible = roster
+        .filter(
+          (member) =>
+            !["Faculty Adviser", "Department Dean"].includes(member.role),
+        )
+        .sort((left, right) =>
+          String(left.name || "").localeCompare(
+            String(right.name || ""),
+            "en",
+            { sensitivity: "base" },
+          ),
+        );
       const joins = attendanceResponse?.data?.joins || [];
       const saved = attendanceResponse?.data?.attendance || [];
       const joinedEmails = new Set(
@@ -281,6 +333,7 @@ export default function MeetingManager() {
     setAttendanceJoins([]);
     setAttendanceChecks({});
     setAttendanceSearch("");
+    setAttendanceFilter("All");
   };
 
   const saveAttendance = async () => {
@@ -330,6 +383,11 @@ export default function MeetingManager() {
   };
 
   const filteredAttendanceRoster = attendanceRoster.filter((member) => {
+    const key = String(member.email || "").toLowerCase();
+    const checked = Boolean(attendanceChecks[key]);
+    if (attendanceFilter === "Present" && !checked) return false;
+    if (attendanceFilter === "Absent" && checked) return false;
+
     const query = attendanceSearch.trim().toLowerCase();
     if (!query) return true;
     return (
@@ -347,6 +405,73 @@ export default function MeetingManager() {
   );
   const markedPresentCount =
     Object.values(attendanceChecks).filter(Boolean).length;
+  const attendanceAbsentCount = Math.max(
+    0,
+    attendanceRoster.length - markedPresentCount,
+  );
+
+  // Generate an offline copy of the meeting attendance from the roster and the
+  // current Present/Absent marks. Works even before saving so the president
+  // can download the sheet they are about to submit.
+  const downloadAttendance = () => {
+    if (!attendanceMeeting || attendanceRoster.length === 0) return;
+    const escapeCell = (value) =>
+      `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const lines = [
+      ["Meeting", attendanceMeeting.title || "Untitled meeting"],
+      [
+        "Schedule",
+        `${formatDateTime(attendanceMeeting.startDateTime)} - ${formatDateTime(attendanceMeeting.endDateTime)}`,
+      ],
+      ["Venue", attendanceMeeting.venue || ""],
+      ["Generated", formatDateTime(new Date())],
+      [],
+      [
+        "Name",
+        "Email",
+        "Role",
+        "Section",
+        "Year Level",
+        "Status",
+        "Joined via RSVP",
+      ],
+      ...attendanceRoster.map((member) => {
+        const key = String(member.email || "").toLowerCase();
+        return [
+          member.name || "",
+          member.email || "",
+          member.role || "",
+          member.section || "",
+          member.year || "",
+          attendanceChecks[key] ? "Present" : "Absent",
+          joinedEmailSet.has(key) ? "Yes" : "No",
+        ];
+      }),
+    ];
+    const csv = lines
+      .map((line) => line.map(escapeCell).join(","))
+      .join("\r\n");
+    const blob = new Blob(["\uFEFF", csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const safeTitle = String(attendanceMeeting.title || "meeting")
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .replace(/\s+/g, " ")
+      .trim();
+    const start = new Date(attendanceMeeting.startDateTime);
+    const dateKey = Number.isNaN(start.getTime())
+      ? new Date().toISOString().slice(0, 10)
+      : start.toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `${safeTitle || "meeting"}-attendance-${dateKey}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("Attendance downloaded.", "success");
+  };
 
   const activeMeetings =
     activeTab === UPCOMING ? upcomingMeetings : pastMeetings;
@@ -465,7 +590,7 @@ export default function MeetingManager() {
               value={form.venue}
               onChange={updateField}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="e.g. AVR 、生"
+              placeholder="e.g. AVR, Gymnasium"
             />
           </label>
           <label className="text-xs font-bold text-slate-700">
@@ -594,7 +719,7 @@ export default function MeetingManager() {
                     )}
                   </div>
                   <p className="mt-2 text-xs font-semibold text-slate-600">
-                    📅 {formatDateTime(meeting.startDateTime)} –{" "}
+                    📅 {formatDateTime(meeting.startDateTime)} -{" "}
                     {formatDateTime(meeting.endDateTime)}
                   </p>
                   <p className="mt-1 text-xs text-slate-600">
@@ -621,6 +746,16 @@ export default function MeetingManager() {
                   >
                     Edit
                   </button>
+                  {!meeting.endedAt && activeTab !== PAST && (
+                    <button
+                      type="button"
+                      onClick={() => endMeeting(meeting)}
+                      disabled={endingId === meeting._id}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      {endingId === meeting._id ? "Ending..." : "End Meeting"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => deleteMeeting(meeting)}
@@ -656,8 +791,6 @@ export default function MeetingManager() {
                 <p className="mt-0.5 text-xs text-slate-500">
                   {markedPresentCount} of {attendanceRoster.length} marked
                   present
-                  {(attendanceMeeting.joinCount ?? 0) > 0 &&
-                    ` • ${attendanceMeeting.joinCount} joined via RSVP`}
                 </p>
               </div>
               <button
@@ -676,17 +809,52 @@ export default function MeetingManager() {
               </p>
             ) : (
               <>
-                <input
-                  type="text"
-                  value={attendanceSearch}
-                  onChange={(event) => setAttendanceSearch(event.target.value)}
-                  placeholder="Search roster by name, email, or section..."
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-[#4A0E17] focus:outline-none"
-                />
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    value={attendanceSearch}
+                    onChange={(event) => setAttendanceSearch(event.target.value)}
+                    placeholder="Search roster by name, email, or section..."
+                    className="w-full flex-1 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-[#4A0E17] focus:outline-none"
+                  />
+                  <div className="flex shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1">
+                    {[
+                      {
+                        key: "All",
+                        label: "All",
+                        count: attendanceRoster.length,
+                      },
+                      {
+                        key: "Present",
+                        label: "Present",
+                        count: markedPresentCount,
+                      },
+                      {
+                        key: "Absent",
+                        label: "Absent",
+                        count: attendanceAbsentCount,
+                      },
+                    ].map((option) => (
+                      <button
+                        key={option.key}
+                        type="button"
+                        onClick={() => setAttendanceFilter(option.key)}
+                        aria-pressed={attendanceFilter === option.key}
+                        className={`rounded-lg px-2.5 py-1.5 text-[10px] font-bold transition ${
+                          attendanceFilter === option.key
+                            ? "bg-[#4A0E17] text-white shadow-sm"
+                            : "text-slate-600 hover:bg-white"
+                        }`}
+                      >
+                        {option.label} ({option.count})
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="max-h-[46vh] divide-y divide-slate-100 overflow-y-auto rounded-2xl border border-slate-200">
                   {filteredAttendanceRoster.length === 0 ? (
                     <p className="p-6 text-center text-xs text-slate-400">
-                      No roster members found.
+                      No roster members match this filter.
                     </p>
                   ) : (
                     filteredAttendanceRoster.map((member) => {
@@ -745,22 +913,32 @@ export default function MeetingManager() {
               </>
             )}
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <button
                 type="button"
-                onClick={closeAttendance}
-                className="rounded-xl border border-[#4A0E17]/30 bg-white px-4 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                onClick={downloadAttendance}
+                disabled={isAttendanceLoading || attendanceRoster.length === 0}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                Cancel
+                Download Attendance
               </button>
-              <button
-                type="button"
-                onClick={saveAttendance}
-                disabled={isAttendanceLoading || isAttendanceSaving}
-                className="rounded-xl bg-[#4A0E17] px-4 py-2 text-xs font-bold text-white hover:bg-[#601520] disabled:opacity-50"
-              >
-                {isAttendanceSaving ? "Saving..." : "Save Attendance"}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closeAttendance}
+                  className="rounded-xl border border-[#4A0E17]/30 bg-white px-4 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveAttendance}
+                  disabled={isAttendanceLoading || isAttendanceSaving}
+                  className="rounded-xl bg-[#4A0E17] px-4 py-2 text-xs font-bold text-white hover:bg-[#601520] disabled:opacity-50"
+                >
+                  {isAttendanceSaving ? "Saving..." : "Save Attendance"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

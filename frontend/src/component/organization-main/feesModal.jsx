@@ -1,15 +1,15 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import API from "../../api/axios";
 import {
   CLEARANCE_ACADEMIC_YEAR,
-  CLEARANCE_REQUIREMENTS,
-  isCicssoOrganization,
 } from "../../util/clearanceStatus";
+import { buildFeeCategories } from "../../util/feeCategories";
 import {
   ACADEMIC_PERIOD_SEMESTERS,
   getAcademicYearOptions,
   getEffectiveAcademicPeriod,
 } from "../../util/academicPeriod";
+import { capitalizeTitle } from "../../util/textFormat";
 import { useToast } from "../../util/toastContext";
 
 // Inline Icon Components
@@ -53,6 +53,14 @@ const normalizeOptions = (options = []) =>
       : { value: String(opt), label: String(opt) },
   );
 
+const hasCompleteDuesPlan = (proposal) =>
+  Boolean(
+    proposal?.requiresFeeCollection &&
+      String(proposal.duesCollectionTitle || "").trim() &&
+      String(proposal.duesCollectionCategory || "").trim() &&
+      Number(proposal.duesCollectionAmount) > 0,
+  );
+
 const DEFAULT_SEMESTERS = ACADEMIC_PERIOD_SEMESTERS;
 const DEFAULT_TARGET_LEVELS = [
   { value: "All", label: "All Students" },
@@ -79,42 +87,19 @@ export default function FeeModal({
   const { showToast } = useToast();
   const orgDisplayName =
     org?.name || user?.organization?.name || user?.org?.name || "Organization";
-  const orgFeePrefix = String(
-    org?.acronym ||
-      user?.organization?.acronym ||
-      user?.org?.acronym ||
-      orgDisplayName,
-  )
-    .trim()
-    .toUpperCase();
-  const isCicssoFeeOrganization = isCicssoOrganization({
-    acronym: orgFeePrefix,
-    name: orgDisplayName,
-  });
-  const defaultCategories = useMemo(() => {
-    const dueCategories = isCicssoFeeOrganization
-      ? CLEARANCE_REQUIREMENTS.filter(
-          (requirement) =>
-            requirement.id !== "paf" &&
-            requirement.feeCategories[0] !== "paf",
-        ).map((requirement) => ({
-          value: requirement.feeCategories[0],
-          label: requirement.label,
-        }))
-      : [
-          { value: "organization_fee", label: `${orgFeePrefix} Fee` },
-          {
-            value: "organization_week_fee",
-            label: `${orgFeePrefix} Week Fee`,
-          },
-        ];
-
-    return [
-      ...dueCategories,
-      { value: "intrams_fee", label: `${orgFeePrefix} Intrams Fee` },
-      { value: "others", label: "Others Fee" },
-    ];
-  }, [isCicssoFeeOrganization, orgFeePrefix]);
+  // Derive the category list from stable primitives. Parents often rebuild the
+  // `org` object on every render (polling, realtime refresh), and keying this
+  // memo on the object identity would retrigger the form reset below and wipe
+  // a resolution the user just selected.
+  const orgAcronymSource =
+    org?.acronym || user?.organization?.acronym || user?.org?.acronym || "";
+  const defaultCategories = useMemo(
+    () =>
+      buildFeeCategories({
+        org: { name: orgDisplayName, acronym: orgAcronymSource },
+      }),
+    [orgDisplayName, orgAcronymSource],
+  );
 
   // Keep normalized option arrays stable between renders. Recreating these
   // arrays on every keystroke retriggers the form reset effect and prevents
@@ -132,8 +117,8 @@ export default function FeeModal({
     [rawTargetLevels],
   );
 
-  // Calculate dynamic academic years if not explicitly provided. Keep the
-  // clearance year selectable so missing historical dues can be encoded.
+  // Academic years are controlled by the OVPSAS period. The fallback list is
+  // kept only for the first render before the active period is available.
   const activePeriod = getEffectiveAcademicPeriod(org || user?.organization);
   const defaultAYs = useMemo(
     () =>
@@ -175,17 +160,29 @@ export default function FeeModal({
   const [usedResolutionIds, setUsedResolutionIds] = useState(() => new Set());
   const unitAmount = Number(formData.amount) || 0;
   const projectedTotal = targetMembers.length * unitAmount;
+  // Reset only when the modal opens for a different target. Option arrays can
+  // change identity on a parent refresh, and resetting on those would wipe a
+  // resolution or amount the user has already picked.
+  const resetKeyRef = useRef(null);
+  const resetTimerRef = useRef(null);
 
   // Initialize or reset form defaults when modal opens or its source data
   // changes, not on every form value update.
   useEffect(() => {
-    if (!isOpen) return undefined;
-    const resetRequest = window.setTimeout(() => {
-      const selectedCategory =
-        fee?.category || categories[0]?.value || "others";
+    if (!isOpen) {
+      resetKeyRef.current = null;
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+      return undefined;
+    }
+
+    const resetKey = fee?._id ? `fee:${fee._id}` : "new";
+    if (resetKeyRef.current === resetKey) return undefined;
+    resetKeyRef.current = resetKey;
+
+    resetTimerRef.current = window.setTimeout(() => {
       setFormData({
-        feeCategory: selectedCategory,
-        customFeeName: selectedCategory === "others" ? fee?.title || "" : "",
+        feeCategory: fee?.category || "",
+        customFeeName: fee?.title || "",
         amount: fee?.amount ?? "",
         academicYear:
           fee?.academicYear ||
@@ -205,7 +202,7 @@ export default function FeeModal({
       setErrorMsg("");
     }, 0);
 
-    return () => window.clearTimeout(resetRequest);
+    return undefined;
   }, [
     isOpen,
     fee,
@@ -310,6 +307,19 @@ export default function FeeModal({
 
   if (!isOpen) return null;
 
+  const selectedResolution = adoptedResolutions.find(
+    (item) => String(item._id) === String(formData.resolutionId),
+  );
+  const selectedPlan = selectedResolution?.activityProposal || null;
+  const categoryDisplay =
+    String(selectedPlan?.duesCollectionCategoryLabel || "").trim() ||
+    categories.find((cat) => cat.value === formData.feeCategory)?.label ||
+    formData.feeCategory ||
+    "";
+  const planFieldHint = formData.resolutionId
+    ? "Filled from the adopted resolution's dues plan and cannot be edited."
+    : "Select an adopted resolution to fill these details.";
+
   // Helper to locate Org ID dynamically across all user/org payload variations
   const getOrgId = () => {
     if (org) {
@@ -337,23 +347,46 @@ export default function FeeModal({
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    const nextValue =
+      name === "customFeeName" ? capitalizeTitle(value) : value;
+    setFormData((prev) => ({ ...prev, [name]: nextValue }));
   };
 
-  const handleCategoryChange = (e) => {
-    const value = e.target.value;
-    setFormData((prev) => ({
-      ...prev,
-      feeCategory: value,
-      customFeeName: value === "others" ? prev.customFeeName : "",
-    }));
+  const handleResolutionChange = (e) => {
+    const resolutionId = e.target.value;
+    const selected = adoptedResolutions.find(
+      (item) => String(item._id) === resolutionId,
+    );
+    const plan = selected?.activityProposal || {};
+    setFormData((prev) => {
+      const planCategory = String(plan.duesCollectionCategory || "").trim();
+      const planTitle = String(plan.duesCollectionTitle || "").trim();
+      const planAmount = Number(plan.duesCollectionAmount);
+      const planTargetYear = String(
+        plan.duesCollectionTargetYearLevel || "All",
+      ).trim();
+
+      return {
+        ...prev,
+        resolutionId,
+        feeCategory: planCategory,
+        customFeeName: planTitle,
+        amount:
+          Number.isFinite(planAmount) && planAmount > 0
+            ? String(planAmount)
+            : "",
+        ...(plan.proposalType === "collection"
+          ? { targetYearLevel: planTargetYear }
+          : {}),
+      };
+    });
   };
 
-  // Dynamically resolve title based on chosen category or custom input
+  // Dynamically resolve title. The collection title field is always visible and
+  // prefilled from the resolution's dues plan, so it takes priority.
   const resolveTitle = () => {
-    if (formData.feeCategory === "others") {
-      return formData.customFeeName.trim();
-    }
+    const customTitle = formData.customFeeName.trim();
+    if (customTitle) return customTitle;
     const matchedCategory = categories.find(
       (cat) => cat.value === formData.feeCategory,
     );
@@ -487,7 +520,7 @@ export default function FeeModal({
             <select
               name="resolutionId"
               value={formData.resolutionId}
-              onChange={handleChange}
+              onChange={handleResolutionChange}
               disabled={Boolean(fee) || resolutionsLoading}
               required={!fee}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800 disabled:bg-slate-100"
@@ -497,67 +530,76 @@ export default function FeeModal({
                   ? "Loading adopted resolutions..."
                   : "Select an adopted resolution"}
               </option>
-              {adoptedResolutions.map((resolution) => {
-                const isUsed = usedResolutionIds.has(String(resolution._id));
-                const label = [resolution.resolutionNumber, resolution.title]
-                  .filter(Boolean)
-                  .join(" — ");
-                return (
-                  <option
-                    key={resolution._id}
-                    value={resolution._id}
-                    disabled={isUsed}
-                  >
-                    {isUsed ? `Already used — ${label}` : label}
-                  </option>
-                );
-              })}
+              {adoptedResolutions
+                .filter(
+                  (resolution) =>
+                    hasCompleteDuesPlan(resolution.activityProposal) ||
+                    (fee &&
+                      String(resolution._id) ===
+                        String(fee?.resolution?._id || fee?.resolution)),
+                )
+                .map((resolution) => {
+                  const isUsed = usedResolutionIds.has(
+                    String(resolution._id),
+                  );
+                  const label = [resolution.resolutionNumber, resolution.title]
+                    .filter(Boolean)
+                    .join(", ");
+                  return (
+                    <option
+                      key={resolution._id}
+                      value={resolution._id}
+                      disabled={isUsed}
+                    >
+                      {isUsed ? `Already used: ${label}` : label}
+                    </option>
+                  );
+                })}
             </select>
-            {!fee && !resolutionsLoading && adoptedResolutions.length === 0 && (
-              <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
-                No adopted resolutions are available. A resolution must be
-                adopted (president → adviser → dean) before a dues collection
-                can be created.
-              </p>
-            )}
+            {!fee &&
+              !resolutionsLoading &&
+              adoptedResolutions.filter((resolution) =>
+                hasCompleteDuesPlan(resolution.activityProposal),
+              ).length === 0 && (
+                <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
+                  No adopted resolutions with a dues collection plan are
+                  available. Adopt a resolution that requires a dues collection
+                  first.
+                </p>
+              )}
+            <p className="mt-1 text-[11px] font-medium text-slate-500">
+              {planFieldHint}
+            </p>
           </div>
 
-          {/* CATEGORY SELECTOR */}
+          {/* FEE CATEGORY (FIXED BY THE RESOLUTION PLAN) */}
           <div>
             <label className="block font-bold text-slate-700 mb-1">
               Fee Category <span className="text-rose-600">*</span>
             </label>
-            <select
-              name="feeCategory"
-              value={formData.feeCategory}
-              onChange={handleCategoryChange}
-              className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800"
+            <div
+              aria-readonly="true"
+              className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
             >
-              {categories.map((cat) => (
-                <option key={cat.value} value={cat.value}>
-                  {cat.label}
-                </option>
-              ))}
-            </select>
+              {categoryDisplay || "Select an adopted resolution first"}
+            </div>
           </div>
 
-          {/* CUSTOM TITLE FIELD */}
-          {formData.feeCategory === "others" && (
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Custom Fee Title <span className="text-rose-600">*</span>
-              </label>
-              <input
-                type="text"
-                name="customFeeName"
-                required
-                placeholder="Enter custom title..."
-                value={formData.customFeeName}
-                onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] font-medium text-slate-800"
-              />
-            </div>
-          )}
+          {/* COLLECTION TITLE */}
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">
+              Collection Title <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              name="customFeeName"
+              disabled
+              placeholder="Filled from the dues plan"
+              value={formData.customFeeName}
+              onChange={handleChange}
+              className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+            />
+          </div>
 
           {/* PRICING */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
@@ -573,11 +615,11 @@ export default function FeeModal({
                 name="amount"
                 min="0.01"
                 step="0.01"
-                required
-                placeholder="100.00"
+                disabled
+                placeholder="0.00"
                 value={formData.amount}
                 onChange={handleChange}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium text-slate-800 focus:border-[#4A0E17] focus:outline-none focus:ring-1 focus:ring-[#4A0E17]"
+                className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
               />
             </div>
           </div>
@@ -601,38 +643,31 @@ export default function FeeModal({
               <label className="block font-bold text-slate-700 mb-1">
                 Academic Year <span className="text-rose-600">*</span>
               </label>
-              <select
-                name="academicYear"
-                value={formData.academicYear}
-                onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800"
+              <div
+                aria-readonly="true"
+                className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
               >
-                {academicYears.map((ay) => (
-                  <option key={ay.value} value={ay.value}>
-                    {ay.label}
-                  </option>
-                ))}
-              </select>
+                {formData.academicYear
+                  ? `AY ${formData.academicYear}`
+                  : "Set by OVPSAS"}
+              </div>
             </div>
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">
                 Semester <span className="text-rose-600">*</span>
               </label>
-              <select
-                name="semester"
-                value={formData.semester}
-                onChange={handleChange}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800"
+              <div
+                aria-readonly="true"
+                className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
               >
-                {semesters.map((sem) => (
-                  <option key={sem.value} value={sem.value}>
-                    {sem.label}
-                  </option>
-                ))}
-              </select>
+                {formData.semester || "Set by OVPSAS"}
+              </div>
             </div>
           </div>
+          <p className="text-[11px] font-medium text-slate-500">
+            The academic period is set by OVPSAS and cannot be edited.
+          </p>
 
           {/* TARGET LEVEL */}
           <div className="space-y-2">
@@ -644,7 +679,9 @@ export default function FeeModal({
               value={formData.targetYearLevel}
               onChange={handleChange}
               disabled={Boolean(
-                fee?.paidMemberCount || fee?.pendingMemberCount,
+                selectedPlan?.proposalType === "collection" ||
+                  fee?.paidMemberCount ||
+                  fee?.pendingMemberCount,
               )}
               className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800 disabled:bg-slate-100"
             >
@@ -654,6 +691,12 @@ export default function FeeModal({
                 </option>
               ))}
             </select>
+            {selectedPlan?.proposalType === "collection" && (
+              <p className="text-[11px] font-medium text-slate-500">
+                Inherited from the collection resolution and cannot be changed
+                here.
+              </p>
+            )}
             <div className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 p-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">

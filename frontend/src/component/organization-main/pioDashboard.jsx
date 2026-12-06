@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { confirmDialog } from "../confirmModal";
+import { capitalizeTitle } from "../../util/textFormat";
 import {
   Archive,
   Bell,
@@ -97,7 +100,13 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
     JSON.parse(localStorage.getItem("org") || "null");
   const [activeTab, setActiveTab] = useState("overview");
   // New-meeting notification badge; clears when the meeting is opened.
-  const { unreadCount: unreadMeetingCount } = useUnreadMeetings();
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "meetings") markAllViewed();
+  };
   const [announcements, setAnnouncements] = useState([]);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -113,28 +122,25 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
   const userName = currentUser?.name || "P.I.O.";
   const orgId = currentOrg?._id || currentOrg?.id || currentOrg;
 
+  const loadAnnouncements = useCallback(async () => {
+    try {
+      const response = await API.get("/announcements?view=manage");
+      setAnnouncements(response.data || []);
+      setError("");
+    } catch (err) {
+      setError(err.message || "Unable to load announcements.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    let isActive = true;
+    loadAnnouncements();
+  }, [loadAnnouncements, orgId]);
 
-    API.get("/announcements?view=manage")
-      .then((response) => {
-        if (!isActive) return;
-        setAnnouncements(response.data || []);
-        setError("");
-      })
-      .catch((err) => {
-        if (isActive) {
-          setError(err.message || "Unable to load announcements.");
-        }
-      })
-      .finally(() => {
-        if (isActive) setIsLoading(false);
-      });
-
-    return () => {
-      isActive = false;
-    };
-  }, [orgId]);
+  useRealtimeRefresh(["announcements"], loadAnnouncements, {
+    organizationId: orgId,
+  });
 
   const filteredAnnouncements = useMemo(() => {
     const normalizedQuery = query.toLowerCase().trim();
@@ -193,7 +199,10 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
   const updateField = (event) =>
     setForm((current) => ({
       ...current,
-      [event.target.name]: event.target.value,
+      [event.target.name]:
+        event.target.name === "title"
+          ? capitalizeTitle(event.target.value)
+          : event.target.value,
     }));
 
   const saveAnnouncement = async (event) => {
@@ -241,8 +250,13 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
   };
 
   const deleteAnnouncement = async (item) => {
-    if (!window.confirm(`Delete “${item.title}”? This cannot be undone.`))
-      return;
+    const confirmed = await confirmDialog({
+      title: "Delete announcement?",
+      message: `Delete “${item.title}”? This cannot be undone.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await API.delete(`/announcements/${item._id}`);
       setAnnouncements((current) =>
@@ -293,7 +307,7 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
             {navItems.map((item) => (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-xs font-bold ${activeTab === item.id ? "bg-[#601520] text-[#D4AF37]" : "text-rose-100/75 hover:bg-[#601520] hover:text-white"}`}
               >
                 {item.icon}
@@ -340,7 +354,7 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
         </header>
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={navItems}
         />
 
@@ -388,7 +402,7 @@ export default function PioDashboard({ user: propsUser, org: propsOrg }) {
                       </p>
                     </div>
                     <button
-                      onClick={() => setActiveTab("announcements")}
+                      onClick={() => selectTab("announcements")}
                       className="text-xs font-bold text-[#7A610D]"
                     >
                       View library
@@ -577,7 +591,7 @@ function AnnouncementRow({
           </span>
           <span className="text-[10px] text-slate-400">{item.audience}</span>
         </div>
-        <h3 className="mt-2 truncate text-sm font-extrabold text-slate-800">
+        <h3 className="mt-2 truncate text-sm font-extrabold text-slate-800 capitalize">
           {item.title}
         </h3>
         <p

@@ -57,6 +57,16 @@ const demoPayments = demoFees.map((fee) => ({
   status: "VERIFIED",
 }));
 
+const demoAttendanceFines = [
+  {
+    _id: "attendance-fine-1",
+    amount: 150,
+    status: "PAID",
+    academicYear: CLEARANCE_ACADEMIC_YEAR,
+    event: { title: "General Assembly" },
+  },
+];
+
 export default function ClearanceVisualHarness() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const [viewport, setViewport] = useState(
@@ -73,6 +83,13 @@ export default function ClearanceVisualHarness() {
         query.get("status") === "progress"
           ? demoPayments.slice(0, 2)
           : demoPayments,
+      attendanceFines:
+        query.get("status") === "progress"
+          ? demoAttendanceFines.map((fine) => ({
+              ...fine,
+              status: "UNPAID",
+            }))
+          : demoAttendanceFines,
     }),
     [query],
   );

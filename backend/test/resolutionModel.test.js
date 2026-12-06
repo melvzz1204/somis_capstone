@@ -35,6 +35,14 @@ test("a well-formed draft resolution passes validation", async () => {
   await new Resolution(baseResolution()).validate();
 });
 
+test("a resolution title is stored in uppercase", async () => {
+  const doc = new Resolution(
+    baseResolution({ title: "  intrams 2026 resolution  " }),
+  );
+  await doc.validate();
+  assert.equal(doc.title, "INTRAMS 2026 RESOLUTION");
+});
+
 test("new resolutions start with no resubmission lineage", async () => {
   const doc = new Resolution(baseResolution());
   await doc.validate();
@@ -56,6 +64,290 @@ test("embedded proposal end before start is rejected", async () => {
 
   await assert.rejects(doc.validate(), (error) => {
     assert.ok(error.errors["activityProposal.requestedEndDateTime"]);
+    return true;
+  });
+});
+
+test("choosing Others requires a typed activity category", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        activityCategory: "Others",
+        activityCategoryOther: "  ",
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.activityCategoryOther"]);
+    return true;
+  });
+});
+
+test("a typed Others category is saved on the proposal", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        activityCategory: "Others",
+        activityCategoryOther: "Cultural Presentation",
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(
+    doc.activityProposal.activityCategoryOther,
+    "Cultural Presentation",
+  );
+});
+
+test("choosing Others as the venue requires a typed venue", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        targetVenue: "Others",
+        targetVenueOther: "   ",
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.targetVenueOther"]);
+    return true;
+  });
+});
+
+test("a typed venue is saved on the proposal", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        targetVenue: "Others",
+        targetVenueOther: "Rooftop Garden",
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(doc.activityProposal.targetVenueOther, "Rooftop Garden");
+});
+
+test("funding rows with names and amounts validate", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          { name: "Organization funds", amount: 600 },
+          { name: "Dues Collection: Org Dues", amount: 400 },
+        ],
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(doc.activityProposal.fundSources.length, 2);
+  assert.equal(doc.activityProposal.fundSources[1].amount, 400);
+});
+
+test("a funding row basis defaults to Manual", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [{ name: "Organization funds", amount: 100 }],
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(doc.activityProposal.fundSources[0].basis, "Manual");
+});
+
+test("a valid funding basis is saved", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          { name: "Organization funds", amount: 100, basis: "Collected" },
+        ],
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(doc.activityProposal.fundSources[0].basis, "Collected");
+});
+
+test("an invalid funding basis is rejected", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          { name: "Organization funds", amount: 100, basis: "Guessed" },
+        ],
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.fundSources.0.basis"]);
+    return true;
+  });
+});
+
+test("funding detail fields are saved", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          {
+            name: "CICSSO Intrams Fee",
+            amount: 194400,
+            basis: "Expected",
+            sourceType: "Dues",
+            studentCount: 405,
+            collectedAmount: 0,
+            expectedCollection: 194400,
+            ratePerStudent: 480,
+          },
+        ],
+      },
+    }),
+  );
+
+  await doc.validate();
+  const row = doc.activityProposal.fundSources[0];
+  assert.equal(row.sourceType, "Dues");
+  assert.equal(row.studentCount, 405);
+  assert.equal(row.collectedAmount, 0);
+  assert.equal(row.expectedCollection, 194400);
+  assert.equal(row.ratePerStudent, 480);
+});
+
+test("a collection-only proposal stores its type and target year level", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        proposalType: "collection",
+        requiresFeeCollection: true,
+        duesCollectionTitle: "CICSSO Fee",
+        duesCollectionCategory: "organization_fee",
+        duesCollectionCategoryLabel: "CICSSO Fee",
+        duesCollectionAmount: 480,
+        duesCollectionTargetYearLevel: "2nd Year",
+      },
+    }),
+  );
+
+  await doc.validate();
+  assert.equal(doc.activityProposal.proposalType, "collection");
+  assert.equal(
+    doc.activityProposal.duesCollectionTargetYearLevel,
+    "2nd Year",
+  );
+});
+
+test("a borrowed funding source stores the lender and due date", async () => {
+  const lenderFeeId = new mongoose.Types.ObjectId();
+  const dueDate = new Date("2026-06-30T00:00:00.000Z");
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          {
+            name: "Borrowed from CICSSO Intrams Fee",
+            amount: 5000,
+            basis: "Borrowed",
+            sourceType: "Borrowed",
+            borrowedFromType: "Dues",
+            borrowedFromFee: lenderFeeId,
+            borrowedFromName: "",
+            repaymentDueDate: dueDate,
+            borrowingNotes: "Repay after the summit.",
+          },
+        ],
+      },
+    }),
+  );
+
+  await doc.validate();
+  const row = doc.activityProposal.fundSources[0];
+  assert.equal(row.basis, "Borrowed");
+  assert.equal(row.sourceType, "Borrowed");
+  assert.equal(row.borrowedFromType, "Dues");
+  assert.equal(String(row.borrowedFromFee), String(lenderFeeId));
+  assert.equal(row.repaymentDueDate.toISOString(), dueDate.toISOString());
+  assert.equal(row.borrowingNotes, "Repay after the summit.");
+});
+
+test("an invalid borrowed lender type is rejected", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          {
+            name: "Borrowed from someone",
+            amount: 5000,
+            sourceType: "Borrowed",
+            borrowedFromType: "Relative",
+          },
+        ],
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(
+      error.errors["activityProposal.fundSources.0.borrowedFromType"],
+    );
+    return true;
+  });
+});
+
+test("an invalid funding source type is rejected", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [
+          {
+            name: "Organization funds",
+            amount: 100,
+            sourceType: "Guessed",
+          },
+        ],
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.fundSources.0.sourceType"]);
+    return true;
+  });
+});
+
+test("a negative funding amount is rejected", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        fundSources: [{ name: "Organization funds", amount: -1 }],
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.fundSources.0.amount"]);
     return true;
   });
 });

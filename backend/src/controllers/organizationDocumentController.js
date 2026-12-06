@@ -8,6 +8,14 @@ const { getCurrentAcademicPeriod } = require("../util/academicPeriod");
 const {
   MAX_DOCUMENT_FILES,
 } = require("../middleware/organizationDocumentUpload");
+const { markNotificationSeen } = require("./notificationController");
+
+const documentNotificationKey = (document) =>
+  document.documentType === "Activity Plan" ? "activityPlan" : "annualReport";
+const markDocumentSeen = (userId, document) =>
+  markNotificationSeen(userId, [documentNotificationKey(document)]).catch(
+    () => {},
+  );
 
 const SUBMITTER_ROLES = new Set(["secretary", "org_admin", "treasurer"]);
 
@@ -254,6 +262,7 @@ const createOrganizationDocument = async (req, res) => {
     });
     await populateSavedDocument(document);
 
+    await markDocumentSeen(req.user._id, document);
     return res.status(201).json({
       success: true,
       message:
@@ -424,6 +433,7 @@ const updateOrganizationDocument = async (req, res) => {
     removeFiles(removedAttachments);
     await populateSavedDocument(document);
 
+    await markDocumentSeen(req.user._id, document);
     return res.json({
       success: true,
       message: isResubmission
@@ -526,6 +536,7 @@ const reviewOrganizationDocument = async (req, res) => {
     await document.save();
     await populateSavedDocument(document);
 
+    await markDocumentSeen(req.user._id, document);
     const message =
       decision === "Rejected"
         ? `${document.documentType} rejected by the ${rule.reviewerLabel}.`
@@ -570,6 +581,7 @@ const deleteOrganizationDocument = async (req, res) => {
 
     await document.deleteOne();
     removeFiles(document.attachments);
+    await markDocumentSeen(req.user._id, document);
     return res.json({
       success: true,
       message: `${document.documentType} deleted successfully.`,

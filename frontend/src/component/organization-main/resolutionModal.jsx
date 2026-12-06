@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import API from "../../api/axios";
+import { buildFeeCategories } from "../../util/feeCategories";
+import { countUniqueMembers } from "../../util/memberRoster";
+import {
+  getFundSourceBasisClass,
+  getFundSources,
+} from "../../util/resolutionStatus";
+import { capitalizeTitle } from "../../util/textFormat";
 import { useToast } from "../../util/toastContext";
 
 const activityCategories = [
@@ -9,6 +17,7 @@ const activityCategories = [
   "Fundraiser",
   "Sports & Recreation",
   "General Assembly / Meeting",
+  "Others",
 ];
 const venues = [
   "AVR",
@@ -17,6 +26,7 @@ const venues = [
   "Classroom",
   "Outdoor Grounds",
   "Off-Campus / Virtual",
+  "Others",
 ];
 const audiences = [
   "Org Members Only",
@@ -29,18 +39,112 @@ const acceptedExtensions = ["pdf", "docx", "xlsx", "png", "jpg", "jpeg"];
 const emptyProposal = {
   proposalTitle: "",
   activityCategory: "Academic",
+  activityCategoryOther: "",
   projectObjectives: "",
   projectDescription: "",
   requestedStartDateTime: "",
   requestedEndDateTime: "",
   targetVenue: "AVR",
+  targetVenueOther: "",
   expectedAttendees: "",
   targetAudience: "Org Members Only",
   totalBudgetAllocation: "0",
-  sourceOfFunds: "",
+  fundSources: [],
   projectLeadPerson: "",
   projectLeadContact: "",
   requiresFeeCollection: false,
+  proposalType: "activity",
+  duesCollectionTargetYearLevel: "All",
+  duesCollectionTitle: "",
+  duesCollectionCategory: "",
+  duesCollectionCategoryLabel: "",
+  duesCollectionAmount: "",
+};
+
+// Amount inputs keep only digits and one decimal point, then group the whole
+// part with commas (e.g. 1234567.5 -> "1,234,567.5").
+const formatAmountInput = (value) => {
+  let cleaned = String(value ?? "").replace(/[^\d.]/g, "");
+  const firstDot = cleaned.indexOf(".");
+  if (firstDot !== -1) {
+    const integerPart = cleaned.slice(0, firstDot);
+    const decimalPart = cleaned
+      .slice(firstDot + 1)
+      .replace(/\./g, "")
+      .slice(0, 2);
+    cleaned = `${integerPart}.${decimalPart}`;
+  }
+  const [integerPart, decimalPart] = cleaned.split(".");
+  const normalizedInteger = integerPart.replace(/^0+(?=\d)/, "");
+  const grouped = normalizedInteger.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return decimalPart !== undefined
+    ? `${grouped || "0"}.${decimalPart}`
+    : grouped;
+};
+
+const parseAmountInput = (value) => {
+  const cleaned = String(value ?? "").replace(/,/g, "");
+  const amount = Number(cleaned);
+  return Number.isFinite(amount) && amount >= 0 ? amount : 0;
+};
+
+// Available balance left for one borrowed row after the other rows that draw
+// from the same dues collection are accounted for.
+const otherBorrowedFromFeeTotal = (rows, currentIndex, feeId) =>
+  (Array.isArray(rows) ? rows : []).reduce((total, row, index) => {
+    if (index === currentIndex) return total;
+    if (row?.sourceType !== "Borrowed" || row?.borrowedFromType !== "Dues") {
+      return total;
+    }
+    if (String(row?.borrowedFromFee || "") !== String(feeId || "")) {
+      return total;
+    }
+    return total + parseAmountInput(row?.amount);
+  }, 0);
+
+// Final display uses exactly two decimals, e.g. 1250.5 -> "1,250.50".
+const formatAmountValue = (value) =>
+  parseAmountInput(value).toLocaleString("en-PH", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+// Turn stored funding rows (or a legacy names-only string) into editable form
+// rows. The legacy total lands on the first source, matching the saved record.
+// Older dues rows stored a "Dues Collection: " prefix, which is dropped here
+// because the suggestion list already labels them as dues collections.
+// Client-only row ids keep collapse state stable when rows are added or
+// removed. They are never sent to the API.
+let clientRowSequence = 0;
+const createClientRowId = () => {
+  clientRowSequence += 1;
+  return `source-row-${Date.now()}-${clientRowSequence}`;
+};
+
+const fundSourceFormRows = (proposal) => {
+  const rows = getFundSources(proposal).filter(
+    (row) => !row.linkedToDuesPlan,
+  );
+  return rows.map((row) => ({
+    rowId: createClientRowId(),
+    name: String(row.name || "").replace(/^dues collection:\s*/i, ""),
+    amount: formatAmountValue(row.amount),
+    basis: row.basis || "Manual",
+    sourceType: row.sourceType || "Manual",
+    studentCount: row.studentCount || 0,
+    collectedAmount: row.collectedAmount || 0,
+    expectedCollection: row.expectedCollection || 0,
+    ratePerStudent: row.ratePerStudent || 0,
+    borrowedFromType: row.borrowedFromType || "Dues",
+    borrowedFromFee: String(row.borrowedFromFee || ""),
+    borrowedFromName: row.borrowedFromName || "",
+    borrowedFromContact: row.borrowedFromContact || "",
+    borrowedFromReference: row.borrowedFromReference || "",
+    repaymentDueDate: row.repaymentDueDate
+      ? new Date(row.repaymentDueDate).toISOString().slice(0, 10)
+      : "",
+    borrowingNotes: row.borrowingNotes || "",
+  }));
 };
 
 const toLocalDateTime = (value) => {
@@ -52,11 +156,84 @@ const toLocalDateTime = (value) => {
 
 const toApiDateTime = (value) => (value ? new Date(value).toISOString() : value);
 
-const formatPeso = (value) =>
-  `₱${Number(value || 0).toLocaleString("en-PH", {
+const formatPeso = (value) => {
+  const amount = Number(String(value ?? "").replace(/,/g, ""));
+  return `₱${(Number.isFinite(amount) ? amount : 0).toLocaleString("en-PH", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+};
+
+// Due dates are stored as YYYY-MM-DD. Build the display date from the parts so
+// the card never shifts a day because of a timezone conversion.
+const formatDisplayDate = (value) => {
+  if (!value) return "Not set";
+  const [year, month, day] = String(value).slice(0, 10).split("-").map(Number);
+  const date =
+    year && month && day
+      ? new Date(year, month - 1, day)
+      : new Date(value);
+  if (Number.isNaN(date.getTime())) return "Not set";
+  return new Intl.DateTimeFormat("en-PH", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }).format(date);
+};
+
+// Required fields for a borrowed row. Used by both the Done collapse action and
+// the main submit validation so the two paths cannot drift apart.
+const borrowedRowFieldErrors = (row, index) => {
+  const errors = [];
+  if (!(parseAmountInput(row?.amount) > 0)) {
+    errors.push(`sourceAmount-${index}`);
+  }
+  if (!row?.repaymentDueDate) errors.push(`sourceDueDate-${index}`);
+  if (
+    row?.borrowedFromType === "Dues" &&
+    !String(row?.borrowedFromFee || "").trim()
+  ) {
+    errors.push(`sourceFee-${index}`);
+  }
+  if (
+    row?.borrowedFromType === "External" &&
+    !String(row?.borrowedFromName || "").trim()
+  ) {
+    errors.push(`sourceLender-${index}`);
+  }
+  return errors;
+};
+
+const duesPlanFieldErrors = (proposal) => {
+  const errors = [];
+  if (!String(proposal?.duesCollectionTitle || "").trim()) {
+    errors.push("duesCollectionTitle");
+  }
+  if (!String(proposal?.duesCollectionCategory || "").trim()) {
+    errors.push("duesCollectionCategory");
+  }
+  if (
+    proposal?.duesCollectionCategory === "others" &&
+    !String(proposal?.duesCollectionCategoryLabel || "").trim()
+  ) {
+    errors.push("duesCollectionCategoryLabel");
+  }
+  if (!(parseAmountInput(proposal?.duesCollectionAmount) > 0)) {
+    errors.push("duesCollectionAmount");
+  }
+  return errors;
+};
+
+const sourceRowFieldErrors = (row, index) => {
+  const errors = [];
+  if (!String(row?.name || "").trim()) {
+    errors.push(`sourceName-${index}`);
+  }
+  if (!(parseAmountInput(row?.amount) > 0)) {
+    errors.push(`sourceAmount-${index}`);
+  }
+  return errors;
+};
 
 const formatMeetingLabel = (meeting, isAdopted = false) => {
   const when = meeting?.startDateTime
@@ -65,8 +242,8 @@ const formatMeetingLabel = (meeting, isAdopted = false) => {
         timeStyle: "short",
       })
     : "No date";
-  const title = `${meeting?.title || "Untitled meeting"} — ${when}`;
-  return isAdopted ? `Already adopted — ${title}` : title;
+  const title = `${meeting?.title || "Untitled meeting"} · ${when}`;
+  return isAdopted ? `Already adopted: ${title}` : title;
 };
 
 export default function ResolutionModal({
@@ -77,6 +254,10 @@ export default function ResolutionModal({
 }) {
   const { showToast } = useToast();
   const isEditing = Boolean(resolution?._id);
+  const feeCategories = useMemo(
+    () => buildFeeCategories({ user: currentUser }),
+    [currentUser],
+  );
 
   const [meetingId, setMeetingId] = useState(
     resolution?.meeting?._id || resolution?.meeting || "",
@@ -111,9 +292,16 @@ export default function ResolutionModal({
           totalBudgetAllocation: String(
             resolution.activityProposal.totalBudgetAllocation ?? 0,
           ),
+          fundSources: fundSourceFormRows(resolution.activityProposal),
           requiresFeeCollection: Boolean(
             resolution.activityProposal.requiresFeeCollection,
           ),
+          duesCollectionAmount:
+            Number(resolution.activityProposal.duesCollectionAmount) > 0
+              ? formatAmountValue(
+                  resolution.activityProposal.duesCollectionAmount,
+                )
+              : "",
         }
       : emptyProposal,
   );
@@ -132,7 +320,14 @@ export default function ResolutionModal({
   // "Already adopted" prefix in the basis-meeting dropdown.
   const [adoptedMeetingIds, setAdoptedMeetingIds] = useState(() => new Set());
   const [duesCollections, setDuesCollections] = useState([]);
+  // Index of the source row whose suggestion panel is open (-1 when closed).
+  const [openSourceIndex, setOpenSourceIndex] = useState(-1);
+  // Row that picked "Others" and is now typing a custom name; its suggestion
+  // panel stays closed so the list does not cover the typed text.
+  const [suppressSourceSuggestIndex, setSuppressSourceSuggestIndex] =
+    useState(-1);
   const [rosterCount, setRosterCount] = useState(null);
+  const [rosterMembers, setRosterMembers] = useState([]);
   const attendeesTouchedRef = useRef(false);
   // Project lead fields prefill from the secretary's account but stay editable.
   const [secretaryInfo, setSecretaryInfo] = useState({
@@ -141,7 +336,22 @@ export default function ResolutionModal({
   });
   const leadTouchedRef = useRef({ person: false, contact: false });
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
+  // Borrowed rows start expanded. Clicking Done collapses a completed row into
+  // a compact summary keyed by its client-only row id.
+  const [collapsedBorrowedRowIds, setCollapsedBorrowedRowIds] = useState(
+    () => new Set(),
+  );
+  const [isDuesPlanCollapsed, setIsDuesPlanCollapsed] = useState(false);
+  const [collapsedSourceRowIds, setCollapsedSourceRowIds] = useState(
+    () => new Set(),
+  );
   const [isSaving, setIsSaving] = useState(false);
+  const resolutionFormRef = useRef(null);
+  const duesHintRef = useRef(null);
+  const duesHintAcknowledgedRef = useRef(false);
+  const [showDuesHint, setShowDuesHint] = useState(false);
+  const [highlightDuesSource, setHighlightDuesSource] = useState(false);
 
   useEffect(() => {
     let isCurrent = true;
@@ -157,9 +367,13 @@ export default function ResolutionModal({
           ? meetingsResponse.data
           : [];
         // A6: a resolution is grounded in a meeting that has already occurred.
+        // A meeting the president ended early counts as held even if its
+        // scheduled end time is still in the future.
         const now = Date.now();
         const held = list.filter(
-          (meeting) => new Date(meeting.endDateTime).getTime() <= now,
+          (meeting) =>
+            Boolean(meeting.endedAt) ||
+            new Date(meeting.endDateTime).getTime() <= now,
         );
         setMeetings(held);
         const adoptedList = Array.isArray(adoptedResponse?.data)
@@ -193,7 +407,7 @@ export default function ResolutionModal({
 
   useEffect(() => {
     let isCurrent = true;
-    API.get("/fees")
+    API.get("/fees/borrowing-sources")
       .then((response) => {
         if (!isCurrent) return;
         const fees = Array.isArray(response?.data) ? response.data : [];
@@ -207,6 +421,15 @@ export default function ResolutionModal({
     };
   }, []);
 
+  // Close the source suggestion panel when the user clicks anywhere outside
+  // it. The panel stops propagation on mousedown so a pick still registers.
+  useEffect(() => {
+    if (openSourceIndex < 0) return undefined;
+    const closePanel = () => setOpenSourceIndex(-1);
+    document.addEventListener("mousedown", closePanel);
+    return () => document.removeEventListener("mousedown", closePanel);
+  }, [openSourceIndex]);
+
   useEffect(() => {
     let isCurrent = true;
     API.get("/orgmembers")
@@ -215,10 +438,16 @@ export default function ResolutionModal({
         const roster = Array.isArray(response)
           ? response
           : response?.data || [];
-        setRosterCount(roster.length);
+        // Adviser and dean attend as signatories, and duplicate rows for an
+        // officer are counted once, so this matches the member badge total.
+        setRosterMembers(roster);
+        setRosterCount(countUniqueMembers(roster));
       })
       .catch(() => {
-        if (isCurrent) setRosterCount(null);
+        if (isCurrent) {
+          setRosterMembers([]);
+          setRosterCount(null);
+        }
       });
     return () => {
       isCurrent = false;
@@ -310,10 +539,152 @@ export default function ResolutionModal({
 
   const updateProposalField = (event) => {
     const { name, value, type, checked } = event.target;
+    const nextValue =
+      type === "checkbox"
+        ? checked
+        : name === "proposalTitle" ||
+            name === "duesCollectionTitle" ||
+            name === "duesCollectionCategoryLabel"
+          ? capitalizeTitle(value)
+          : value;
     setProposal((current) => ({
       ...current,
-      [name]: type === "checkbox" ? checked : value,
+      [name]: nextValue,
     }));
+    clearFieldError(name);
+  };
+
+  const handleFeeCollectionToggle = (event) => {
+    const checked = event.target.checked;
+    duesHintAcknowledgedRef.current = false;
+    setShowDuesHint(false);
+    setIsDuesPlanCollapsed(false);
+    setProposal((current) => ({
+      ...current,
+      requiresFeeCollection: checked,
+      duesCollectionTitle:
+        checked && !String(current.duesCollectionTitle || "").trim()
+          ? current.proposalTitle || ""
+          : current.duesCollectionTitle,
+    }));
+  };
+
+  const handleDuesCategoryChange = (event) => {
+    const value = event.target.value;
+    const category = feeCategories.find((item) => item.value === value);
+    clearFieldError("duesCollectionCategory");
+    clearFieldError("duesCollectionCategoryLabel");
+    clearFieldError("duesCollectionTitle");
+    setProposal((current) => {
+      const previousCategoryLabel =
+        feeCategories.find(
+          (item) => item.value === current.duesCollectionCategory,
+        )?.label || "";
+      const currentTitle = String(current.duesCollectionTitle || "").trim();
+      // Only replace a title that is empty or was auto-filled from the previous
+      // category or the activity/resolution title, so a manually typed
+      // collection title is never overwritten.
+      const titleWasAutoFilled =
+        !currentTitle ||
+        currentTitle === previousCategoryLabel ||
+        currentTitle === String(current.proposalTitle || "").trim() ||
+        currentTitle === String(title || "").trim();
+      const nextLabel =
+        value === "others"
+          ? ""
+          : category?.label ||
+            (value === current.duesCollectionCategory
+              ? String(current.duesCollectionCategoryLabel || "").trim()
+              : "");
+      const nextTitle =
+        titleWasAutoFilled && value === "others"
+          ? ""
+          : titleWasAutoFilled && category?.label
+            ? category.label
+            : current.duesCollectionTitle;
+      return {
+        ...current,
+        duesCollectionCategory: value,
+        duesCollectionCategoryLabel: nextLabel,
+        duesCollectionTitle: nextTitle,
+      };
+    });
+  };
+
+  const collectionMemberCount = (yearLevel) => {
+    const target = String(yearLevel || "All").trim();
+    if (rosterMembers.length === 0) {
+      return target === "All" ? Number(rosterCount) || 0 : 0;
+    }
+    const filtered =
+      target === "All"
+        ? rosterMembers
+        : rosterMembers.filter(
+            (member) => String(member.year || "").trim() === target,
+          );
+    return countUniqueMembers(filtered);
+  };
+
+  const handleCollectionOnlyToggle = (event) => {
+    const checked = event.target.checked;
+    setProposal((current) => {
+      const targetYear = current.duesCollectionTargetYearLevel || "All";
+      const memberCount = collectionMemberCount(targetYear);
+      return {
+        ...current,
+        proposalType: checked ? "collection" : "activity",
+        requiresFeeCollection: checked
+          ? true
+          : current.requiresFeeCollection,
+        duesCollectionTargetYearLevel: targetYear,
+        ...(checked && memberCount > 0
+          ? { expectedAttendees: String(memberCount) }
+          : {}),
+      };
+    });
+    if (checked) {
+      attendeesTouchedRef.current = false;
+      setShowDuesHint(false);
+      setIsDuesPlanCollapsed(false);
+    }
+  };
+
+  const handleCollectionTargetYearChange = (event) => {
+    const value = event.target.value;
+    const memberCount = collectionMemberCount(value);
+    setProposal((current) => ({
+      ...current,
+      duesCollectionTargetYearLevel: value,
+      ...(memberCount > 0
+        ? { expectedAttendees: String(memberCount) }
+        : {}),
+    }));
+    attendeesTouchedRef.current = false;
+    clearFieldError("duesCollectionTargetYearLevel");
+  };
+
+  const handleDuesAmountChange = (event) => {
+    const value = formatAmountInput(event.target.value);
+    clearFieldError("duesCollectionAmount");
+    setProposal((current) => ({
+      ...current,
+      duesCollectionAmount: value,
+    }));
+  };
+
+  const handleDuesAmountBlur = () => {
+    setProposal((current) => ({
+      ...current,
+      duesCollectionAmount: String(current.duesCollectionAmount || "").trim()
+        ? formatAmountValue(current.duesCollectionAmount)
+        : "",
+    }));
+  };
+
+  const continueWithoutDues = () => {
+    duesHintAcknowledgedRef.current = true;
+    setShowDuesHint(false);
+    resolutionFormRef.current?.requestSubmit();
   };
 
   // Selecting the audience fills attendees from the roster; the field stays
@@ -344,27 +715,247 @@ export default function ResolutionModal({
     updateProposalField(event);
   };
 
-  // Picking (or typing) a dues collection fills the budget from its expected
-  // total; the field stays editable so the user can type a manual figure.
-  const handleSourceOfFundsChange = (event) => {
-    const source = event.target.value;
+  // Funding rows: each source carries its own amount, and the total is the
+  // sum of all rows. Selecting a dues collection fills that row if empty.
+  const updateSourceRow = (index, field, value) => {
+    if (field === "name") clearFieldError(`sourceName-${index}`);
+    if (field === "amount") clearFieldError(`sourceAmount-${index}`);
     setProposal((current) => {
-      const next = { ...current, sourceOfFunds: source };
-      const total = feeExpectedTotal(findFeeForSource(source));
-      if (total != null) next.totalBudgetAllocation = String(total);
+      const rows = (current.fundSources || []).map((row) => ({ ...row }));
+      if (!rows[index]) return current;
+      rows[index][field] = value;
+      if (field === "name") {
+        const fee = findFeeForSource(value);
+        if (fee) {
+          Object.assign(rows[index], feeSourceDetails(fee));
+        }
+        const suggested = preferredSourceAmount(fee);
+        const currentAmount = String(rows[index].amount ?? "").trim();
+        if (
+          suggested != null &&
+          (currentAmount === "" || parseAmountInput(currentAmount) === 0)
+        ) {
+          rows[index].amount = formatAmountValue(suggested);
+          rows[index].basis =
+            feeCollectedAmount(fee) > 0 ? "Collected" : "Expected";
+        }
+      }
+      return { ...current, fundSources: rows };
+    });
+  };
+
+  const addSourceRow = () => {
+    setProposal((current) => ({
+      ...current,
+      fundSources: [
+        ...(current.fundSources || []),
+        { rowId: createClientRowId(), name: "", amount: "0.00", basis: "Manual" },
+      ],
+    }));
+  };
+
+  const removeSourceRow = (index) => {
+    setOpenSourceIndex(-1);
+    const removedRowId = (proposal.fundSources || [])[index]?.rowId;
+    if (removedRowId) {
+      setCollapsedBorrowedRowIds((current) => {
+        if (!current.has(removedRowId)) return current;
+        const next = new Set(current);
+        next.delete(removedRowId);
+        return next;
+      });
+      setCollapsedSourceRowIds((current) => {
+        if (!current.has(removedRowId)) return current;
+        const next = new Set(current);
+        next.delete(removedRowId);
+        return next;
+      });
+    }
+    setProposal((current) => {
+      const rows = (current.fundSources || []).filter(
+        (_, rowIndex) => rowIndex !== index,
+      );
+      return {
+        ...current,
+        fundSources: rows,
+      };
+    });
+  };
+
+  // Borrowed rows live in the same list but use their own editor: a lender
+  // type, the lender itself, the principal, and the repayment due date.
+  const addBorrowedSourceRow = () => {
+    setProposal((current) => ({
+      ...current,
+      fundSources: [
+        ...(current.fundSources || []),
+        {
+          rowId: createClientRowId(),
+          name: "",
+          amount: "0.00",
+          basis: "Borrowed",
+          sourceType: "Borrowed",
+          borrowedFromType: "Dues",
+          borrowedFromFee: "",
+          borrowedFromName: "",
+          borrowedFromContact: "",
+          borrowedFromReference: "",
+          repaymentDueDate: "",
+          borrowingNotes: "",
+        },
+      ],
+    }));
+  };
+
+  const updateBorrowedRow = (index, field, value) => {
+    if (field === "amount") clearFieldError(`sourceAmount-${index}`);
+    if (field === "repaymentDueDate") clearFieldError(`sourceDueDate-${index}`);
+    if (field === "borrowedFromFee") clearFieldError(`sourceFee-${index}`);
+    if (field === "borrowedFromName") clearFieldError(`sourceLender-${index}`);
+    setProposal((current) => {
+      const rows = (current.fundSources || []).map((row) => ({ ...row }));
+      if (!rows[index]) return current;
+      rows[index][field] = value;
+      if (field === "borrowedFromType") {
+        if (value === "Dues") {
+          rows[index].borrowedFromName = "";
+        } else {
+          rows[index].borrowedFromFee = "";
+        }
+      }
+      if (field === "borrowedFromFee" || field === "borrowedFromName") {
+        const fee = duesCollections.find(
+          (item) => String(item._id) === String(rows[index].borrowedFromFee),
+        );
+        const lender =
+          rows[index].borrowedFromType === "Dues"
+            ? fee?.title || ""
+            : String(rows[index].borrowedFromName || "").trim();
+        rows[index].name = lender ? `Borrowed from ${lender}` : "";
+      }
+      return { ...current, fundSources: rows };
+    });
+  };
+
+  const collapseBorrowedRow = (index) => {
+    const row = (proposal.fundSources || [])[index];
+    if (!row?.rowId) return;
+
+    const errors = borrowedRowFieldErrors(row, index);
+    if (errors.length > 0) {
+      setFieldErrors((current) => {
+        const next = { ...current };
+        errors.forEach((field) => {
+          next[field] = true;
+        });
+        return next;
+      });
+      setError("Complete the highlighted borrowed funds fields.");
+      return;
+    }
+
+    setCollapsedBorrowedRowIds((current) => {
+      const next = new Set(current);
+      next.add(row.rowId);
       return next;
     });
   };
 
-  const applyFeeBudget = () => {
-    const total = feeExpectedTotal(
-      findFeeForSource(proposal.sourceOfFunds),
-    );
-    if (total == null) return;
-    setProposal((current) => ({
-      ...current,
-      totalBudgetAllocation: String(total),
-    }));
+  const expandBorrowedRow = (rowId) => {
+    if (!rowId) return;
+    setCollapsedBorrowedRowIds((current) => {
+      if (!current.has(rowId)) return current;
+      const next = new Set(current);
+      next.delete(rowId);
+      return next;
+    });
+  };
+
+  const collapseDuesPlan = () => {
+    const errors = duesPlanFieldErrors(proposal);
+    if (errors.length > 0) {
+      setFieldErrors((current) => {
+        const next = { ...current };
+        errors.forEach((field) => {
+          next[field] = true;
+        });
+        return next;
+      });
+      setError("Complete the highlighted dues collection plan fields.");
+      return;
+    }
+    setIsDuesPlanCollapsed(true);
+  };
+
+  const collapseSourceRow = (index) => {
+    const row = (proposal.fundSources || [])[index];
+    if (!row?.rowId) return;
+
+    const errors = sourceRowFieldErrors(row, index);
+    if (errors.length > 0) {
+      setFieldErrors((current) => {
+        const next = { ...current };
+        errors.forEach((field) => {
+          next[field] = true;
+        });
+        return next;
+      });
+      setError("Complete the highlighted source of funds fields.");
+      return;
+    }
+
+    setCollapsedSourceRowIds((current) => {
+      const next = new Set(current);
+      next.add(row.rowId);
+      return next;
+    });
+  };
+
+  const expandSourceRow = (rowId) => {
+    if (!rowId) return;
+    setCollapsedSourceRowIds((current) => {
+      if (!current.has(rowId)) return current;
+      const next = new Set(current);
+      next.delete(rowId);
+      return next;
+    });
+  };
+
+  const applyFeeAmount = (amount, basis) => {
+    if (linkedSourceIndex < 0 || amount == null) return;
+    setProposal((current) => {
+      const rows = (current.fundSources || []).map((row) => ({ ...row }));
+      if (!rows[linkedSourceIndex]) return current;
+      if (linkedFee) {
+        Object.assign(rows[linkedSourceIndex], feeSourceDetails(linkedFee));
+      }
+      rows[linkedSourceIndex].amount = formatAmountValue(amount);
+      rows[linkedSourceIndex].basis = basis || "Manual";
+      return { ...current, fundSources: rows };
+    });
+  };
+
+  // Typing an amount by hand makes the row a manual amount. A dues-linked row
+  // keeps its collection details.
+  const updateRowAmount = (index, value) => {
+    clearFieldError(`sourceAmount-${index}`);
+    setProposal((current) => {
+      const rows = (current.fundSources || []).map((row) => ({ ...row }));
+      if (!rows[index]) return current;
+      rows[index].amount = formatAmountInput(value);
+      rows[index].basis = "Manual";
+      const fee = findFeeForSource(rows[index].name);
+      if (fee) {
+        Object.assign(rows[index], feeSourceDetails(fee));
+      } else {
+        rows[index].sourceType = "Manual";
+        rows[index].studentCount = 0;
+        rows[index].collectedAmount = 0;
+        rows[index].expectedCollection = 0;
+        rows[index].ratePerStudent = 0;
+      }
+      return { ...current, fundSources: rows };
+    });
   };
 
   const fillAttendeesFromRoster = () => {
@@ -398,6 +989,7 @@ export default function ResolutionModal({
     }
     setError("");
     if (kind === "resolution") {
+      clearFieldError("resolutionFiles");
       setNewResolutionFiles((current) => [...current, ...selected]);
     } else {
       setNewProposalFiles((current) => [...current, ...selected]);
@@ -408,42 +1000,304 @@ export default function ResolutionModal({
   const handleSubmit = async (event) => {
     event.preventDefault();
     setError("");
+    setFieldErrors({});
 
-    if (!meetingId) {
-      setError("Select the meeting where this resolution was agreed.");
-      return;
+    const nextFieldErrors = {};
+    const borrowedRowsWithErrors = new Set();
+    const sourceRowsWithErrors = new Set();
+    const mark = (field) => {
+      nextFieldErrors[field] = true;
+    };
+
+    if (!meetingId) mark("meetingId");
+    if (!String(title || "").trim()) mark("title");
+
+    const isCollectionOnly = proposal.proposalType === "collection";
+    if (!isCollectionOnly) {
+      if (!String(proposal.proposalTitle || "").trim()) {
+        mark("proposalTitle");
+      }
+      if (!String(proposal.projectObjectives || "").trim()) {
+        mark("projectObjectives");
+      }
+      if (!String(proposal.projectDescription || "").trim()) {
+        mark("projectDescription");
+      }
+      if (!proposal.requestedStartDateTime) mark("requestedStartDateTime");
+      if (!proposal.requestedEndDateTime) mark("requestedEndDateTime");
+      if (
+        proposal.activityCategory === "Others" &&
+        !String(proposal.activityCategoryOther || "").trim()
+      ) {
+        mark("activityCategoryOther");
+      }
+      if (
+        proposal.targetVenue === "Others" &&
+        !String(proposal.targetVenueOther || "").trim()
+      ) {
+        mark("targetVenueOther");
+      }
     }
-    const attendeeCount = Number(proposal.expectedAttendees);
-    if (
+
+    if (isCollectionOnly) {
+      if (
+        String(proposal.expectedAttendees ?? "").trim() === "" ||
+        !Number.isFinite(Number(proposal.expectedAttendees)) ||
+        Number(proposal.expectedAttendees) <= 0
+      ) {
+        mark("expectedAttendees");
+        setIsDuesPlanCollapsed(false);
+      }
+    } else if (
       String(proposal.expectedAttendees ?? "").trim() === "" ||
-      !Number.isFinite(attendeeCount) ||
-      attendeeCount < 0
+      !Number.isFinite(Number(proposal.expectedAttendees)) ||
+      Number(proposal.expectedAttendees) < 0
     ) {
-      setError("Enter the expected number of attendees (0 or more).");
-      return;
+      mark("expectedAttendees");
+    }
+    if (!String(proposal.projectLeadPerson || "").trim()) {
+      mark("projectLeadPerson");
+    }
+    if (!String(proposal.projectLeadContact || "").trim()) {
+      mark("projectLeadContact");
+    }
+
+    if (proposal.requiresFeeCollection) {
+      const duesErrors = duesPlanFieldErrors(proposal);
+      duesErrors.forEach(mark);
+      if (duesErrors.length > 0) {
+        setIsDuesPlanCollapsed(false);
+      }
+    }
+
+    (proposal.fundSources || []).forEach((row, index) => {
+      if (isDuesSourceName(row.name)) return;
+      const amount = parseAmountInput(row.amount);
+      if (row.sourceType === "Borrowed") {
+        const borrowedErrors = borrowedRowFieldErrors(row, index);
+        borrowedErrors.forEach(mark);
+
+        if (
+          row.borrowedFromType === "Dues" &&
+          String(row.borrowedFromFee || "").trim()
+        ) {
+          const lenderFee = duesCollections.find(
+            (fee) => String(fee._id) === String(row.borrowedFromFee),
+          );
+          if (lenderFee) {
+            const remainingAvailable = Math.max(
+              0,
+              Number(lenderFee.availableForBorrowing || 0) -
+                otherBorrowedFromFeeTotal(
+                  proposal.fundSources,
+                  index,
+                  row.borrowedFromFee,
+                ),
+            );
+            if (amount > remainingAvailable) {
+              mark(`sourceAmount-${index}`);
+              borrowedErrors.push(`sourceAmount-${index}`);
+            }
+          }
+        }
+
+        if (borrowedErrors.length > 0 && row.rowId) {
+          borrowedRowsWithErrors.add(row.rowId);
+        }
+        return;
+      }
+      const name = String(row.name || "").trim();
+      const rawAmount = String(row.amount ?? "").trim();
+      const sourceErrors = [];
+      if (!name && amount > 0) sourceErrors.push(`sourceName-${index}`);
+      if (name && rawAmount === "") sourceErrors.push(`sourceAmount-${index}`);
+      sourceErrors.forEach(mark);
+      if (sourceErrors.length > 0 && row.rowId) {
+        sourceRowsWithErrors.add(row.rowId);
+      }
+    });
+
+    const manualSourceRows = (proposal.fundSources || []).filter(
+      (row) => !isDuesSourceName(row.name),
+    );
+    const sourceRowsForSubmit = isCollectionOnly
+      ? duesSource
+        ? [duesSource]
+        : []
+      : [...(duesSource ? [duesSource] : []), ...manualSourceRows];
+    const fundSourcesForSubmit = sourceRowsForSubmit
+      .map((row) => {
+        const amount = rowAmount(row);
+        const isBorrowed = row.sourceType === "Borrowed";
+        const lender =
+          row.borrowedFromType === "External"
+            ? String(row.borrowedFromName || "").trim()
+            : "";
+        return {
+          name:
+            String(row.name || "").trim() ||
+            (isBorrowed && lender ? `Borrowed from ${lender}` : ""),
+          amount,
+          basis: row.basis || "Manual",
+          sourceType: row.sourceType || "Manual",
+          studentCount: Number(row.studentCount) || 0,
+          collectedAmount: Number(row.collectedAmount) || 0,
+          expectedCollection: Number(row.expectedCollection) || 0,
+          ratePerStudent: Number(row.ratePerStudent) || 0,
+          linkedToDuesPlan: Boolean(row.linkedToDuesPlan),
+          ...(isBorrowed
+            ? {
+                borrowedFromType: row.borrowedFromType || "Dues",
+                borrowedFromFee: row.borrowedFromFee || null,
+                borrowedFromName: lender,
+                borrowedFromContact: String(
+                  row.borrowedFromContact || "",
+                ).trim(),
+                borrowedFromReference: String(
+                  row.borrowedFromReference || "",
+                ).trim(),
+                repaymentDueDate: row.repaymentDueDate || null,
+                borrowingNotes: String(row.borrowingNotes || "").trim(),
+              }
+            : {}),
+        };
+      })
+      .filter((row) => row.name || row.amount > 0);
+
+    if (fundSourcesForSubmit.length === 0 && !isCollectionOnly) {
+      mark("fundSources");
     }
     if (retainedResolutionFiles.length + newResolutionFiles.length < 1) {
-      setError(
-        "Attach the resolution document (at least one file) before saving.",
-      );
-      return;
+      mark("resolutionFiles");
     }
     if (
+      !isCollectionOnly &&
+      proposal.requestedStartDateTime &&
+      proposal.requestedEndDateTime &&
       new Date(proposal.requestedEndDateTime) <=
-      new Date(proposal.requestedStartDateTime)
+        new Date(proposal.requestedStartDateTime)
     ) {
+      mark("requestedEndDateTime");
+    }
+
+    if (borrowedRowsWithErrors.size > 0) {
+      setCollapsedBorrowedRowIds((current) => {
+        const next = new Set(current);
+        borrowedRowsWithErrors.forEach((rowId) => next.delete(rowId));
+        return next;
+      });
+    }
+
+    if (sourceRowsWithErrors.size > 0) {
+      setCollapsedSourceRowIds((current) => {
+        const next = new Set(current);
+        sourceRowsWithErrors.forEach((rowId) => next.delete(rowId));
+        return next;
+      });
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      const onlyFundSources =
+        Object.keys(nextFieldErrors).length === 1 &&
+        nextFieldErrors.fundSources;
       setError(
-        "The activity end date and time must be after the start date and time.",
+        onlyFundSources
+          ? "Add at least one source of funds."
+          : "Please complete the highlighted fields.",
       );
       return;
     }
+
+    const normalizedFundSources = fundSourcesForSubmit.map((row) => ({
+      name: row.name,
+      amount: row.amount,
+      basis: row.basis,
+      sourceType: row.sourceType,
+      studentCount: row.studentCount,
+      collectedAmount: row.collectedAmount,
+      expectedCollection: row.expectedCollection,
+      ratePerStudent: row.ratePerStudent,
+      linkedToDuesPlan: row.linkedToDuesPlan,
+      ...(row.sourceType === "Borrowed"
+        ? {
+            borrowedFromType: row.borrowedFromType,
+            borrowedFromFee: row.borrowedFromFee,
+            borrowedFromName: row.borrowedFromName,
+            borrowedFromContact: row.borrowedFromContact,
+            borrowedFromReference: row.borrowedFromReference,
+            repaymentDueDate: row.repaymentDueDate,
+            borrowingNotes: row.borrowingNotes,
+          }
+        : {}),
+    }));
+    const computedBudget =
+      Math.round(
+        normalizedFundSources.reduce((sum, row) => sum + row.amount, 0) * 100,
+      ) / 100;
+
+    const selectedMeeting = meetings.find(
+      (meeting) => String(meeting._id) === String(meetingId),
+    );
+    const collectionTitle = String(proposal.duesCollectionTitle || "").trim();
+    const collectionAmount = parseAmountInput(proposal.duesCollectionAmount);
+    const collectionMembers = Math.max(
+      0,
+      Number(proposal.expectedAttendees) || 0,
+    );
+    const collectionTotal =
+      Math.round(collectionMembers * collectionAmount * 100) / 100;
+    const meetingVenue = String(selectedMeeting?.venue || "").trim();
+    const venueIsKnown = venues.includes(meetingVenue);
 
     const activityProposal = {
       ...proposal,
+      proposalType: proposal.proposalType,
+      duesCollectionTargetYearLevel:
+        proposal.duesCollectionTargetYearLevel || "All",
       requestedStartDateTime: toApiDateTime(proposal.requestedStartDateTime),
       requestedEndDateTime: toApiDateTime(proposal.requestedEndDateTime),
-      sourceOfFunds: String(proposal.sourceOfFunds || "").trim(),
+      fundSources: normalizedFundSources,
+      sourceOfFunds: normalizedFundSources
+        .map((row) => row.name)
+        .join("\n"),
+      totalBudgetAllocation: computedBudget,
+      ...(isCollectionOnly
+        ? {
+            proposalTitle: collectionTitle || proposal.proposalTitle || title,
+            activityCategory: "Others",
+            activityCategoryOther: "Collection",
+            projectObjectives: `Authorize the collection of ${collectionTitle}.`,
+            projectDescription: `Collection of ${collectionTitle} at ${formatPeso(
+              collectionAmount,
+            )} per student.`,
+            requestedStartDateTime:
+              selectedMeeting?.startDateTime || "1970-01-01T00:00:00.000Z",
+            requestedEndDateTime:
+              selectedMeeting?.endDateTime || "1970-01-01T01:00:00.000Z",
+            targetVenue: venueIsKnown ? meetingVenue : "Others",
+            targetVenueOther: venueIsKnown
+              ? ""
+              : meetingVenue || "Not applicable",
+            expectedAttendees: collectionMembers,
+            targetAudience: "Org Members Only",
+            sourceOfFunds: collectionTitle,
+            totalBudgetAllocation: collectionTotal,
+            requiresFeeCollection: true,
+          }
+        : {}),
     };
+
+    if (!proposal.requiresFeeCollection && !duesHintAcknowledgedRef.current) {
+      setShowDuesHint(true);
+      window.requestAnimationFrame(() => {
+        duesHintRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      });
+      return;
+    }
 
     const payload = new FormData();
     payload.append("meeting", meetingId);
@@ -493,16 +1347,93 @@ export default function ResolutionModal({
   };
 
   const inputClass =
-    "mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10";
+    "mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 placeholder:opacity-60 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10";
   const labelClass = "text-[11px] font-bold text-slate-700";
+
+  const withFieldError = (field, base = inputClass) =>
+    fieldErrors[field]
+      ? `${String(base).replace(
+          /border-(slate|gray|rose)-\d+/,
+          "border-rose-400",
+        )} ring-2 ring-rose-100`
+      : base;
+
+  const clearFieldError = (field) => {
+    setFieldErrors((current) => {
+      if (!current[field]) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  };
 
   // The hint below Expected Attendees reacts to the attendee number itself.
   const attendeesRaw = String(proposal.expectedAttendees ?? "").trim();
   const hasZeroAttendees =
     attendeesRaw !== "" && Number(attendeesRaw) === 0;
+  const fundSourceRows = Array.isArray(proposal.fundSources)
+    ? proposal.fundSources
+    : [];
+  const expectedAttendeeCount = Math.max(
+    0,
+    Math.floor(Number(proposal.expectedAttendees) || 0),
+  );
+  // A row with a rate stays live-linked to the expected attendee count.
+  const rowAmount = (row) => parseAmountInput(row?.amount);
 
-  // Link Source of Funds to a created dues collection so the budget can fill
-  // from its expected total. Matching accepts both the dropdown value
+  // The dues collection plan feeds an expected-only source row automatically.
+  const duesRatePerStudent = parseAmountInput(proposal.duesCollectionAmount);
+  const duesExpectedTotal =
+    Math.round(duesRatePerStudent * expectedAttendeeCount * 100) / 100;
+  const hasDuesSource =
+    proposal.requiresFeeCollection &&
+    duesRatePerStudent > 0 &&
+    expectedAttendeeCount > 0;
+  const duesSourceName = String(
+    proposal.duesCollectionTitle || "Dues Collection",
+  ).trim();
+  const duesCategoryLabel =
+    proposal.duesCollectionCategory === "others"
+      ? String(proposal.duesCollectionCategoryLabel || "").trim()
+      : feeCategories.find(
+          (item) => item.value === proposal.duesCollectionCategory,
+        )?.label ||
+        String(proposal.duesCollectionCategoryLabel || "").trim() ||
+        String(proposal.duesCollectionCategory || "").trim();
+  const duesSource = hasDuesSource
+    ? {
+        name: duesSourceName,
+        amount: duesExpectedTotal,
+        basis: "Expected",
+        sourceType: "Rate",
+        studentCount: expectedAttendeeCount,
+        collectedAmount: 0,
+        expectedCollection: duesExpectedTotal,
+        ratePerStudent: duesRatePerStudent,
+        linkedToDuesPlan: true,
+      }
+    : null;
+  const isDuesSourceName = (name) =>
+    Boolean(duesSource) &&
+    String(name || "").trim().toLowerCase() === duesSourceName.toLowerCase();
+  const isCollectionOnly = proposal.proposalType === "collection";
+  const editableFundSourceRows = isCollectionOnly
+    ? []
+    : fundSourceRows.filter((row) => !isDuesSourceName(row.name));
+  const totalSourceCount =
+    editableFundSourceRows.length + (duesSource ? 1 : 0);
+  const proposalTotal =
+    Math.round(
+      (editableFundSourceRows.reduce((sum, row) => {
+        const amount = rowAmount(row);
+        return sum + (amount > 0 ? amount : 0);
+      }, 0) +
+        (duesSource ? duesSource.amount : 0)) *
+        100,
+    ) / 100;
+
+  // Link a funding row to a created dues collection so the row amount can be
+  // filled from its expected total. Matching accepts both the dropdown value
   // ("Dues Collection: <title>") and a plain title typed by hand.
   const findFeeForSource = (sourceText) => {
     const normalized = String(sourceText || "").trim().toLowerCase();
@@ -525,8 +1456,114 @@ export default function ResolutionModal({
     return Number.isFinite(amount) ? amount : null;
   };
 
-  const linkedFee = findFeeForSource(proposal.sourceOfFunds);
+  // Verified payments collected so far for a dues collection.
+  const feeCollectedAmount = (fee) => {
+    const collected = Number(fee?.collectedAmount);
+    return Number.isFinite(collected) && collected > 0 ? collected : 0;
+  };
+
+  // Picking a dues collection fills what has already been collected; when
+  // nothing is collected yet it falls back to the expected total.
+  const preferredSourceAmount = (fee) => {
+    const collected = feeCollectedAmount(fee);
+    if (collected > 0) return collected;
+    return feeExpectedTotal(fee);
+  };
+
+  // Snapshot of the dues breakdown stored with the fund source so reviewers can
+  // expand the row and see how the amount was computed.
+  const feeSourceDetails = (fee) => ({
+    sourceType: "Dues",
+    studentCount: Math.max(0, Number(fee?.targetMemberCount) || 0),
+    collectedAmount: feeCollectedAmount(fee),
+    expectedCollection: feeExpectedTotal(fee) ?? 0,
+    ratePerStudent: Math.max(0, Number(fee?.amount) || 0),
+  });
+
+  const linkedSourceIndex = fundSourceRows.findIndex((row) =>
+    findFeeForSource(row.name),
+  );
+  const linkedFee =
+    linkedSourceIndex >= 0
+      ? findFeeForSource(fundSourceRows[linkedSourceIndex].name)
+      : null;
   const linkedFeeTotal = feeExpectedTotal(linkedFee);
+  const linkedFeeCollected = feeCollectedAmount(linkedFee);
+
+  // Source of funds is for non-borrowed sources only. Other dues collections
+  // are handled by the Borrowed Funds section, so the dropdown only offers a
+  // typed custom source.
+  const sourceSuggestions = (query) => {
+    const other = {
+      key: "common-others",
+      kind: "other",
+      name: "Others",
+      collected: null,
+      expected: null,
+      amount: null,
+    };
+    const raw = String(query || "").trim().toLowerCase();
+    if (!raw || "others".includes(raw)) return [other];
+    return [];
+  };
+
+  const chooseSourceSuggestion = (index, suggestion) => {
+    if (suggestion.kind === "duesPlan") {
+      setOpenSourceIndex(-1);
+      setHighlightDuesSource(true);
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById("dues-collection-source")
+          ?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+      });
+      window.setTimeout(() => setHighlightDuesSource(false), 1800);
+      return;
+    }
+    setProposal((current) => {
+      const rows = (current.fundSources || []).map((row) => ({ ...row }));
+      if (!rows[index]) return current;
+      if (suggestion.kind === "other") {
+        // "Others" means a typed source name, so empty the field and let the
+        // user type without the suggestion list reopening over the text.
+        rows[index].name = "";
+        rows[index].sourceType = "Manual";
+        rows[index].studentCount = 0;
+        rows[index].collectedAmount = 0;
+        rows[index].expectedCollection = 0;
+        rows[index].ratePerStudent = 0;
+        setSuppressSourceSuggestIndex(index);
+        return { ...current, fundSources: rows };
+      }
+      rows[index].name = suggestion.name;
+      if (suggestion.kind === "fee") {
+        rows[index].sourceType = "Dues";
+        rows[index].studentCount = suggestion.studentCount || 0;
+        rows[index].collectedAmount = suggestion.collected || 0;
+        rows[index].expectedCollection = suggestion.expected || 0;
+        rows[index].ratePerStudent = suggestion.ratePerStudent || 0;
+        const currentAmount = String(rows[index].amount ?? "").trim();
+        if (
+          suggestion.amount != null &&
+          (currentAmount === "" || parseAmountInput(currentAmount) === 0)
+        ) {
+          rows[index].amount = formatAmountValue(suggestion.amount);
+          rows[index].basis =
+            suggestion.collected > 0 ? "Collected" : "Expected";
+        }
+      } else {
+        rows[index].sourceType = "Manual";
+        rows[index].studentCount = 0;
+        rows[index].collectedAmount = 0;
+        rows[index].expectedCollection = 0;
+        rows[index].ratePerStudent = 0;
+      }
+      return { ...current, fundSources: rows };
+    });
+    setOpenSourceIndex(-1);
+  };
 
   const renderFileList = (retained, pending, setRetained, setPending) =>
     (retained.length > 0 || pending.length > 0) && (
@@ -604,7 +1641,12 @@ export default function ResolutionModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+        <form
+          ref={resolutionFormRef}
+          onSubmit={handleSubmit}
+          noValidate
+          className="flex min-h-0 flex-1 flex-col"
+        >
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">
             {error && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
@@ -620,9 +1662,12 @@ export default function ResolutionModal({
                 <label className={`${labelClass} md:col-span-2`}>
                   Basis Meeting <span className="text-rose-600">*</span>
                   <select
-                    className={inputClass}
+                    className={withFieldError("meetingId")}
                     value={meetingId}
-                    onChange={(event) => setMeetingId(event.target.value)}
+                    onChange={(event) => {
+                      setMeetingId(event.target.value);
+                      clearFieldError("meetingId");
+                    }}
                     required
                   >
                     <option value="">Choose a held meeting</option>
@@ -651,31 +1696,60 @@ export default function ResolutionModal({
                 <label className={`${labelClass} md:col-span-2`}>
                   Resolution Title <span className="text-rose-600">*</span>
                   <input
-                    className={inputClass}
+                    className={withFieldError("title")}
                     value={title}
-                    onChange={(event) => setTitle(event.target.value)}
+                    onChange={(event) => {
+                      setTitle(event.target.value.toUpperCase());
+                      clearFieldError("title");
+                    }}
                     maxLength={200}
+                    placeholder="Intrams 2026 Resolution"
                     required
                   />
+                  <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
+                    {String(title || "").length}/200
+                  </span>
                 </label>
               </div>
             </section>
 
             <section>
               <h3 className="border-b border-slate-200 pb-2 text-xs font-extrabold uppercase text-[#4A0E17]">
-                Embedded Activity Proposal
+                {proposal.proposalType === "collection"
+                  ? "Collection Resolution"
+                  : "Embedded Activity Proposal"}
               </h3>
+              <label className="mt-3 flex items-center gap-2 text-[11px] font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={proposal.proposalType === "collection"}
+                  onChange={handleCollectionOnlyToggle}
+                  className="h-4 w-4 rounded border-slate-300 text-[#4A0E17]"
+                />
+                Collection only (no activity will be held)
+              </label>
               <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div
+                  className={
+                    proposal.proposalType === "collection"
+                      ? "hidden"
+                      : "contents"
+                  }
+                >
                 <label className={labelClass}>
                   Proposal Title <span className="text-rose-600">*</span>
                   <input
-                    className={inputClass}
+                    className={withFieldError("proposalTitle")}
                     name="proposalTitle"
                     value={proposal.proposalTitle}
                     onChange={updateProposalField}
                     maxLength={150}
+                    placeholder="Intrams 2026"
                     required
                   />
+                  <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
+                    {String(proposal.proposalTitle || "").length}/150
+                  </span>
                 </label>
                 <label className={labelClass}>
                   Activity Category <span className="text-rose-600">*</span>
@@ -691,25 +1765,41 @@ export default function ResolutionModal({
                     ))}
                   </select>
                 </label>
+                {proposal.activityCategory === "Others" && (
+                  <label className={labelClass}>
+                    Specify Category <span className="text-rose-600">*</span>
+                    <input
+                      className={withFieldError("activityCategoryOther")}
+                      name="activityCategoryOther"
+                      value={proposal.activityCategoryOther || ""}
+                      onChange={updateProposalField}
+                      maxLength={100}
+                      placeholder="Cultural Presentation"
+                      required
+                    />
+                  </label>
+                )}
                 <label className={`${labelClass} md:col-span-2`}>
                   Project Objectives <span className="text-rose-600">*</span>
                   <textarea
-                    className={inputClass}
+                    className={withFieldError("projectObjectives")}
                     name="projectObjectives"
                     value={proposal.projectObjectives}
                     onChange={updateProposalField}
                     rows={3}
+                    placeholder="Promote school spirit and teamwork"
                     required
                   />
                 </label>
                 <label className={`${labelClass} md:col-span-2`}>
                   Project Description <span className="text-rose-600">*</span>
                   <textarea
-                    className={inputClass}
+                    className={withFieldError("projectDescription")}
                     name="projectDescription"
                     value={proposal.projectDescription}
                     onChange={updateProposalField}
                     rows={4}
+                    placeholder="A three-day sports event for all students"
                     required
                   />
                 </label>
@@ -717,7 +1807,7 @@ export default function ResolutionModal({
                   Requested Start <span className="text-rose-600">*</span>
                   <input
                     type="datetime-local"
-                    className={inputClass}
+                    className={withFieldError("requestedStartDateTime")}
                     name="requestedStartDateTime"
                     value={proposal.requestedStartDateTime}
                     onChange={updateProposalField}
@@ -728,7 +1818,7 @@ export default function ResolutionModal({
                   Requested End <span className="text-rose-600">*</span>
                   <input
                     type="datetime-local"
-                    className={inputClass}
+                    className={withFieldError("requestedEndDateTime")}
                     name="requestedEndDateTime"
                     value={proposal.requestedEndDateTime}
                     onChange={updateProposalField}
@@ -749,6 +1839,20 @@ export default function ResolutionModal({
                     ))}
                   </select>
                 </label>
+                {proposal.targetVenue === "Others" && (
+                  <label className={labelClass}>
+                    Specify Venue <span className="text-rose-600">*</span>
+                    <input
+                      className={withFieldError("targetVenueOther")}
+                      name="targetVenueOther"
+                      value={proposal.targetVenueOther || ""}
+                      onChange={updateProposalField}
+                      maxLength={150}
+                      placeholder="Mini forest"
+                      required
+                    />
+                  </label>
+                )}
                 <label className={`${labelClass} md:col-span-2`}>
                   Target Audience <span className="text-rose-600">*</span>
                   <select
@@ -769,10 +1873,11 @@ export default function ResolutionModal({
                     type="number"
                     min="0"
                     step="1"
-                    className={inputClass}
+                    className={withFieldError("expectedAttendees")}
                     name="expectedAttendees"
                     value={proposal.expectedAttendees}
                     onChange={handleAttendeesChange}
+                    placeholder="50"
                     required
                   />
                   {rosterCount != null && (
@@ -786,7 +1891,7 @@ export default function ResolutionModal({
                           Total members registered in{" "}
                           {proposal.targetAudience} is {rosterCount}.{" "}
                           {rosterCount === 0 &&
-                            "No members to invite yet — register members first. "}
+                            "No members to invite yet. Register members first. "}
                         </>
                       ) : (
                         <>
@@ -806,104 +1911,1021 @@ export default function ResolutionModal({
                     </span>
                   )}
                 </label>
-                <label className={labelClass}>
-                  Source of Funds <span className="text-rose-600">*</span>
-                  <input
-                    className={inputClass}
-                    name="sourceOfFunds"
-                    value={proposal.sourceOfFunds}
-                    onChange={handleSourceOfFundsChange}
-                    list="dues-collections"
-                    maxLength={200}
-                    required
-                  />
-                  <datalist id="dues-collections">
-                    {duesCollections.map((fee) => {
-                      const total = feeExpectedTotal(fee);
-                      return (
-                        <option
-                          key={fee._id}
-                          value={`Dues Collection: ${fee.title}`}
+                </div>
+                {proposal.proposalType !== "collection" && (
+                  <div ref={duesHintRef} className="relative mt-1 md:col-span-2">
+                    <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      name="requiresFeeCollection"
+                      checked={proposal.requiresFeeCollection}
+                      onChange={handleFeeCollectionToggle}
+                      className="h-4 w-4 rounded border-slate-300 text-[#4A0E17]"
+                    />
+                    This activity will require a dues collection.
+                  </label>
+                  {showDuesHint && !proposal.requiresFeeCollection && (
+                    <div className="absolute left-0 top-full z-30 mt-2 w-full max-w-lg">
+                      <div className="absolute -top-1.5 left-6 h-3 w-3 rotate-45 border-l border-t border-amber-200 bg-amber-50" />
+                      <div className="relative rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] leading-5 text-amber-900 shadow-lg">
+                        <p className="font-semibold">
+                          Tick this only if students will pay a dues collection
+                          for this activity. If the activity is funded by org
+                          funds or sponsors, leave it unticked and add those
+                          sources below.
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={continueWithoutDues}
+                            className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            Continue without a dues collection
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowDuesHint(false)}
+                            aria-label="Dismiss hint"
+                            className="rounded-md px-2 py-1 text-xs font-bold text-amber-700 hover:bg-amber-100"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  </div>
+                )}
+                {proposal.requiresFeeCollection && (
+                  <div className="mt-1 rounded-xl border border-slate-200 bg-slate-50/70 p-4 md:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[10px] font-black uppercase tracking-[0.15em] text-slate-500">
+                        Dues Collection Plan
+                      </p>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {isDuesPlanCollapsed ? (
+                          <button
+                            type="button"
+                            onClick={() => setIsDuesPlanCollapsed(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[10px] font-black text-[#4A0E17] hover:bg-slate-100"
+                          >
+                            Edit
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={collapseDuesPlan}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[10px] font-black text-[#4A0E17] hover:bg-slate-100"
+                          >
+                            Done
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {isDuesPlanCollapsed ? (
+                      <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                        <p className="text-xs font-black text-slate-800">
+                          {proposal.duesCollectionTitle || "Dues Collection"}
+                        </p>
+                        <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                          {duesCategoryLabel || "No category"} ·{" "}
+                          {formatPeso(duesRatePerStudent)} per student
+                        </p>
+                        {proposal.proposalType === "collection" && (
+                          <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                            {proposal.duesCollectionTargetYearLevel || "All"} ·{" "}
+                            {expectedAttendeeCount} members
+                          </p>
+                        )}
+                        <p className="mt-0.5 text-[10px] font-bold text-slate-700">
+                          Expected total:{" "}
+                          {formatPeso(
+                            Math.round(
+                              duesRatePerStudent * expectedAttendeeCount * 100,
+                            ) / 100,
+                          )}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <label className={labelClass}>
+                        Fee Category{" "}
+                        <span className="text-rose-600">*</span>
+                        <select
+                          className={withFieldError("duesCollectionCategory")}
+                          value={proposal.duesCollectionCategory}
+                          onChange={handleDuesCategoryChange}
+                          required
                         >
-                          {total != null
-                            ? `${formatPeso(total)} expected`
-                            : fee.title}
-                        </option>
+                          <option value="">Select a fee category</option>
+                          {feeCategories.map((item) => (
+                            <option key={item.value} value={item.value}>
+                              {item.label}
+                            </option>
+                          ))}
+                          {proposal.duesCollectionCategory &&
+                            !feeCategories.some(
+                              (item) =>
+                                item.value === proposal.duesCollectionCategory,
+                            ) && (
+                              <option value={proposal.duesCollectionCategory}>
+                                {String(
+                                  proposal.duesCollectionCategoryLabel || "",
+                                ).trim() ||
+                                  proposal.duesCollectionCategory}
+                              </option>
+                            )}
+                        </select>
+                      </label>
+                      {proposal.duesCollectionCategory === "others" && (
+                        <label className={labelClass}>
+                          Specify Fee Category{" "}
+                          <span className="text-rose-600">*</span>
+                          <input
+                            className={withFieldError(
+                              "duesCollectionCategoryLabel",
+                            )}
+                            name="duesCollectionCategoryLabel"
+                            value={proposal.duesCollectionCategoryLabel}
+                            onChange={updateProposalField}
+                            maxLength={150}
+                            placeholder="e.g. Cultural Fee"
+                            required
+                          />
+                        </label>
+                      )}
+                      <label className={labelClass}>
+                        Collection Title{" "}
+                        <span className="text-rose-600">*</span>
+                        <input
+                          className={withFieldError("duesCollectionTitle")}
+                          name="duesCollectionTitle"
+                          value={proposal.duesCollectionTitle}
+                          onChange={updateProposalField}
+                          maxLength={50}
+                          placeholder="e.g. Intrams 2026"
+                          required
+                        />
+                        <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
+                          {String(proposal.duesCollectionTitle || "").length}
+                          /50
+                        </span>
+                      </label>
+                      <label className={labelClass}>
+                        Amount per Student{" "}
+                        <span className="text-rose-600">*</span>
+                        <div className="relative mt-1">
+                          <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-xs font-bold text-slate-500">
+                            ₱
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            autoComplete="off"
+                            className={withFieldError(
+                              "duesCollectionAmount",
+                              "w-full rounded-lg border border-slate-300 bg-white py-2 pl-7 pr-3 text-right text-xs text-slate-800 outline-none transition placeholder:text-slate-400 placeholder:opacity-60 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10",
+                            )}
+                            value={proposal.duesCollectionAmount}
+                            onChange={handleDuesAmountChange}
+                            onBlur={handleDuesAmountBlur}
+                            placeholder="0.00"
+                            required
+                          />
+                        </div>
+                      </label>
+                      {proposal.proposalType === "collection" && (
+                        <>
+                          <label className={labelClass}>
+                            Target Year Level{" "}
+                            <span className="text-rose-600">*</span>
+                            <select
+                              className={withFieldError(
+                                "duesCollectionTargetYearLevel",
+                              )}
+                              value={
+                                proposal.duesCollectionTargetYearLevel || "All"
+                              }
+                              onChange={handleCollectionTargetYearChange}
+                              required
+                            >
+                              {[
+                                "All",
+                                "1st Year",
+                                "2nd Year",
+                                "3rd Year",
+                                "4th Year",
+                                "5th Year+",
+                              ].map((year) => (
+                                <option key={year} value={year}>
+                                  {year === "All" ? "All year levels" : year}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className={labelClass}>
+                            Expected Members{" "}
+                            <span className="text-rose-600">*</span>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              className={withFieldError("expectedAttendees")}
+                              name="expectedAttendees"
+                              value={proposal.expectedAttendees}
+                              onChange={handleAttendeesChange}
+                              placeholder="0"
+                              required
+                            />
+                            <span className="mt-1 block text-[10px] font-normal text-slate-500">
+                              Auto-filled from the roster for the selected year
+                              level. You can adjust it.
+                            </span>
+                          </label>
+                          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 md:col-span-2">
+                            <p className="text-[9px] font-black uppercase tracking-wide text-slate-400">
+                              Expected Collection
+                            </p>
+                            <p className="mt-0.5 text-sm font-black text-[#4A0E17]">
+                              {formatPeso(duesExpectedTotal)}
+                            </p>
+                            <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+                              {expectedAttendeeCount} members ×{" "}
+                              {formatPeso(duesRatePerStudent)}
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    <p className="mt-2 text-[10px] font-normal text-slate-500">
+                      This amount will be used when the dues collection is
+                      created for this resolution.
+                    </p>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className={`${labelClass} md:col-span-2`}>
+                  Source of Funds <span className="text-rose-600">*</span>
+                  <div className="space-y-2">
+                    {duesSource && (
+                      <div
+                        id="dues-collection-source"
+                        className={`rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 transition-shadow ${
+                          highlightDuesSource
+                            ? "ring-2 ring-emerald-300"
+                            : ""
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-800">
+                              {duesSource.name}
+                            </p>
+                            <p className="text-[10px] font-semibold text-amber-800">
+                              Auto from dues plan · {expectedAttendeeCount}{" "}
+                              {proposal.proposalType === "collection"
+                                ? "members"
+                                : "attendees"}{" "}
+                              × {formatPeso(duesRatePerStudent)}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-md border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-900">
+                              Expected
+                            </span>
+                            <span className="text-xs font-bold text-slate-800">
+                              {formatPeso(duesSource.amount)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {proposal.proposalType !== "collection" &&
+                      fundSourceRows.map((source, index) => {
+                      if (isDuesSourceName(source.name)) return null;
+                      if (source.sourceType === "Borrowed") {
+                        const lenderFee =
+                          source.borrowedFromType === "Dues"
+                            ? duesCollections.find(
+                                (fee) =>
+                                  String(fee._id) ===
+                                  String(source.borrowedFromFee),
+                              )
+                            : null;
+                        const otherBorrowedTotal = lenderFee
+                          ? otherBorrowedFromFeeTotal(
+                              fundSourceRows,
+                              index,
+                              source.borrowedFromFee,
+                            )
+                          : 0;
+                        const remainingAvailable = lenderFee
+                          ? Math.max(
+                              0,
+                              Number(lenderFee.availableForBorrowing || 0) -
+                                otherBorrowedTotal,
+                            )
+                          : 0;
+                        const borrowedAmount = parseAmountInput(source.amount);
+                        const exceedsAvailable =
+                          Boolean(lenderFee) &&
+                          borrowedAmount > remainingAvailable;
+
+                        if (
+                          source.rowId &&
+                          collapsedBorrowedRowIds.has(source.rowId)
+                        ) {
+                          const lenderLabel =
+                            lenderFee?.title ||
+                            String(source.borrowedFromName || "").trim() ||
+                            (source.borrowedFromType === "External"
+                              ? "Other"
+                              : "Dues collection");
+                          return (
+                            <div
+                              key={index}
+                              className="rounded-xl border border-violet-200 bg-violet-50/60 px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-black text-slate-800">
+                                    Borrowed from {lenderLabel}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] font-semibold text-violet-700">
+                                    {formatPeso(source.amount)} • Due{" "}
+                                    {formatDisplayDate(source.repaymentDueDate)}
+                                  </p>
+                                  {exceedsAvailable && (
+                                    <p className="mt-0.5 text-[9px] font-bold text-rose-600">
+                                      Exceeds available balance of{" "}
+                                      {formatPeso(remainingAvailable)}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => expandBorrowedRow(source.rowId)}
+                                    className="rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-100"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeSourceRow(index)}
+                                    aria-label={`Remove source of funds ${index + 1}`}
+                                    className="rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={index}
+                            className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/50 p-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-black uppercase tracking-[0.12em] text-violet-700">
+                                Borrowed funds
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => collapseBorrowedRow(index)}
+                                  className="rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-[10px] font-black text-violet-700 hover:bg-violet-100"
+                                >
+                                  Done
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSourceRow(index)}
+                                  aria-label={`Remove source of funds ${index + 1}`}
+                                  className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <label className="text-[10px] font-bold text-slate-600">
+                                Borrow from
+                                <select
+                                  className={inputClass}
+                                  value={source.borrowedFromType || "Dues"}
+                                  onChange={(event) =>
+                                    updateBorrowedRow(
+                                      index,
+                                      "borrowedFromType",
+                                      event.target.value,
+                                    )
+                                  }
+                                >
+                                  <option value="Dues">
+                                    Dues collection
+                                  </option>
+                                  <option value="External">
+                                    Other
+                                  </option>
+                                </select>
+                              </label>
+                              {source.borrowedFromType === "Dues" ? (
+                                <label className="text-[10px] font-bold text-slate-600">
+                                  Dues collection
+                                  <select
+                                    className={withFieldError(
+                                      `sourceFee-${index}`,
+                                      inputClass,
+                                    )}
+                                    value={source.borrowedFromFee || ""}
+                                    onChange={(event) =>
+                                      updateBorrowedRow(
+                                        index,
+                                        "borrowedFromFee",
+                                        event.target.value,
+                                      )
+                                    }
+                                  >
+                                    <option value="">Select a collection</option>
+                                    {duesCollections.map((fee) => (
+                                      <option key={fee._id} value={fee._id}>
+                                        {fee.title} ·{" "}
+                                        {formatPeso(fee.collectedAmount)}{" "}
+                                        collected
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              ) : (
+                                <label className="text-[10px] font-bold text-slate-600">
+                                  Source / lender
+                                  <input
+                                    className={withFieldError(
+                                      `sourceLender-${index}`,
+                                    )}
+                                    value={source.borrowedFromName || ""}
+                                    onChange={(event) =>
+                                      updateBorrowedRow(
+                                        index,
+                                        "borrowedFromName",
+                                        event.target.value,
+                                      )
+                                    }
+                                    placeholder="Enter source or lender name"
+                                    maxLength={200}
+                                  />
+                                </label>
+                              )}
+                              {source.borrowedFromType === "Dues" &&
+                                lenderFee && (
+                                  <div className="grid grid-cols-2 gap-2 rounded-lg border border-violet-100 bg-white px-3 py-2 text-[10px] sm:col-span-2">
+                                    <div>
+                                      <p className="font-black uppercase tracking-wide text-slate-400">
+                                        Collected
+                                      </p>
+                                      <p className="mt-0.5 font-black text-slate-700">
+                                        {formatPeso(
+                                          lenderFee.collectedAmount,
+                                        )}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="font-black uppercase tracking-wide text-slate-400">
+                                        Available to borrow
+                                      </p>
+                                      <p
+                                        className={`mt-0.5 font-black ${
+                                          remainingAvailable > 0
+                                            ? "text-violet-700"
+                                            : "text-rose-600"
+                                        }`}
+                                      >
+                                        {formatPeso(remainingAvailable)}
+                                      </p>
+                                    </div>
+                                  </div>
+                                )}
+                              <label className="text-[10px] font-bold text-slate-600">
+                                Principal amount
+                                <div className="relative mt-1">
+                                  <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-xs font-bold text-slate-500">
+                                    ₱
+                                  </span>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    autoComplete="off"
+                                    className={withFieldError(
+                                      `sourceAmount-${index}`,
+                                      "w-full rounded-lg border border-slate-300 bg-white py-2 pl-7 pr-2 text-right text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10",
+                                    )}
+                                    value={source.amount || ""}
+                                    onChange={(event) =>
+                                      updateBorrowedRow(
+                                        index,
+                                        "amount",
+                                        formatAmountInput(event.target.value),
+                                      )
+                                    }
+                                    onFocus={(event) => event.target.select()}
+                                    onBlur={(event) =>
+                                      updateBorrowedRow(
+                                        index,
+                                        "amount",
+                                        formatAmountValue(event.target.value),
+                                      )
+                                    }
+                                    placeholder="0.00"
+                                  />
+                                </div>
+                                {lenderFee && (
+                                  <p
+                                    className={`mt-1 text-[10px] font-semibold ${
+                                      exceedsAvailable
+                                        ? "text-rose-600"
+                                        : "text-violet-600"
+                                    }`}
+                                  >
+                                    {exceedsAvailable
+                                      ? `Warning: exceeds available balance of ${formatPeso(
+                                          remainingAvailable,
+                                        )}.`
+                                      : `Available to borrow: ${formatPeso(
+                                          remainingAvailable,
+                                        )}.`}
+                                  </p>
+                                )}
+                              </label>
+                              <label className="text-[10px] font-bold text-slate-600">
+                                Repayment due date
+                                <input
+                                  type="date"
+                                  className={withFieldError(
+                                    `sourceDueDate-${index}`,
+                                  )}
+                                  value={source.repaymentDueDate || ""}
+                                  onChange={(event) =>
+                                    updateBorrowedRow(
+                                      index,
+                                      "repaymentDueDate",
+                                      event.target.value,
+                                    )
+                                  }
+                                />
+                              </label>
+                              {source.borrowedFromType === "External" && (
+                                <>
+                                  <label className="text-[10px] font-bold text-slate-600">
+                                    Contact person{" "}
+                                    <span className="font-normal text-slate-400">
+                                      (optional)
+                                    </span>
+                                    <input
+                                      className={inputClass}
+                                      value={source.borrowedFromContact || ""}
+                                      onChange={(event) =>
+                                        updateBorrowedRow(
+                                          index,
+                                          "borrowedFromContact",
+                                          event.target.value,
+                                        )
+                                      }
+                                      placeholder="Contact person"
+                                      maxLength={150}
+                                    />
+                                  </label>
+                                  <label className="text-[10px] font-bold text-slate-600">
+                                    Reference number{" "}
+                                    <span className="font-normal text-slate-400">
+                                      (optional)
+                                    </span>
+                                    <input
+                                      className={inputClass}
+                                      value={source.borrowedFromReference || ""}
+                                      onChange={(event) =>
+                                        updateBorrowedRow(
+                                          index,
+                                          "borrowedFromReference",
+                                          event.target.value,
+                                        )
+                                      }
+                                      placeholder="Reference number"
+                                      maxLength={150}
+                                    />
+                                  </label>
+                                </>
+                              )}
+                              <label className="text-[10px] font-bold text-slate-600 sm:col-span-2">
+                                Notes{" "}
+                                <span className="font-normal text-slate-400">
+                                  (optional)
+                                </span>
+                                <input
+                                  className={inputClass}
+                                  value={source.borrowingNotes || ""}
+                                  onChange={(event) =>
+                                    updateBorrowedRow(
+                                      index,
+                                      "borrowingNotes",
+                                      event.target.value,
+                                    )
+                                  }
+                                  placeholder="Terms or remarks"
+                                  maxLength={500}
+                                />
+                              </label>
+                            </div>
+                            <p className="text-[10px] font-semibold text-violet-700">
+                              Recorded as a liability on adoption. Not counted
+                              as income.
+                            </p>
+                          </div>
+                        );
+                      }
+                      if (
+                        source.rowId &&
+                        collapsedSourceRowIds.has(source.rowId)
+                      ) {
+                        return (
+                          <div
+                            key={index}
+                            className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-black text-slate-800">
+                                  {source.name}
+                                </p>
+                                <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate-500">
+                                  {formatPeso(source.amount)}
+                                  <span
+                                    className={`rounded-md border px-1.5 py-0.5 text-[9px] font-bold ${getFundSourceBasisClass(
+                                      source.basis,
+                                    )}`}
+                                  >
+                                    {source.basis || "Manual"}
+                                  </span>
+                                </p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => expandSourceRow(source.rowId)}
+                                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-black text-[#4A0E17] hover:bg-slate-100"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSourceRow(index)}
+                                  aria-label={`Remove source of funds ${index + 1}`}
+                                  className="rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={index} className="space-y-1.5">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                        <div className="relative flex-1">
+                          <input
+                            className={withFieldError(
+                              `sourceName-${index}`,
+                              "mt-1 w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-9 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 placeholder:opacity-60 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10",
+                            )}
+                            value={source.name}
+                            onChange={(event) => {
+                              updateSourceRow(
+                                index,
+                                "name",
+                                event.target.value,
+                              );
+                              if (suppressSourceSuggestIndex !== index) {
+                                setOpenSourceIndex(index);
+                              }
+                            }}
+                            onFocus={() => {
+                              if (suppressSourceSuggestIndex !== index) {
+                                setOpenSourceIndex(index);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (suppressSourceSuggestIndex === index) {
+                                setSuppressSourceSuggestIndex(-1);
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                setOpenSourceIndex(-1);
+                              }
+                            }}
+                            autoComplete="off"
+                            maxLength={200}
+                            placeholder="Select or type a source"
+                            aria-label={`Source of funds ${index + 1}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSourceIndex(
+                                openSourceIndex === index ? -1 : index,
+                              )
+                            }
+                            aria-label={`Show source suggestions for source of funds ${index + 1}`}
+                            className="absolute bottom-0 right-1 top-1 flex items-center px-2 text-slate-400 transition hover:text-[#4A0E17]"
+                          >
+                            <ChevronDown className="h-4 w-4" />
+                          </button>
+                          {openSourceIndex === index &&
+                            (() => {
+                              const suggestions = sourceSuggestions(
+                                source.name,
+                              );
+                              if (suggestions.length === 0) return null;
+                              const duesSuggestions = suggestions.filter(
+                                (item) => item.kind === "fee",
+                              );
+                              const duesPlanSuggestions = suggestions.filter(
+                                (item) => item.kind === "duesPlan",
+                              );
+                              const otherSuggestions = suggestions.filter(
+                                (item) => item.kind === "other",
+                              );
+                              return (
+                                <div
+                                  onMouseDown={(event) => {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                  }}
+                                  className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 shadow-2xl ring-1 ring-slate-900/5"
+                                >
+                                  {duesPlanSuggestions.length > 0 && (
+                                    <>
+                                      <p className="px-3 pb-1 pt-2 text-[9px] font-black uppercase tracking-[0.12em] text-emerald-600">
+                                        Dues collection plan
+                                      </p>
+                                      {duesPlanSuggestions.map((item) => (
+                                        <button
+                                          key={item.key}
+                                          type="button"
+                                          onClick={() =>
+                                            chooseSourceSuggestion(index, item)
+                                          }
+                                          className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-emerald-50/60"
+                                        >
+                                          <span className="min-w-0 whitespace-normal break-words">
+                                            <span className="block font-semibold text-slate-700">
+                                              {item.name}
+                                            </span>
+                                            <span className="mt-0.5 inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                                              Auto added
+                                            </span>
+                                          </span>
+                                          <span className="shrink-0 whitespace-nowrap text-right leading-tight">
+                                            <span className="block text-[10px] font-bold text-emerald-700">
+                                              {formatPeso(item.expected)} expected
+                                            </span>
+                                            <span className="block text-[9px] font-semibold text-slate-400">
+                                              {item.studentCount} ×{" "}
+                                              {formatPeso(item.ratePerStudent)}
+                                            </span>
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </>
+                                  )}
+                                  {(duesSuggestions.length > 0 ||
+                                    otherSuggestions.length > 0) && (
+                                    <>
+                                      {duesSuggestions.length > 0 && (
+                                        <p className="px-3 pb-1 pt-2 text-[9px] font-black uppercase tracking-[0.12em] text-slate-400">
+                                          Dues collections
+                                        </p>
+                                      )}
+                                      {duesSuggestions.map((item) => (
+                                        <button
+                                          key={item.key}
+                                          type="button"
+                                          onClick={() =>
+                                            chooseSourceSuggestion(index, item)
+                                          }
+                                          className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
+                                        >
+                                          <span
+                                            className="min-w-0 whitespace-normal break-words font-semibold text-slate-700"
+                                            title={item.name}
+                                          >
+                                            {item.name}
+                                          </span>
+                                          <span className="shrink-0 whitespace-nowrap text-right leading-tight">
+                                            <span className="block text-[10px] font-bold text-[#4A0E17]">
+                                              {formatPeso(item.collected)}{" "}
+                                              collected
+                                            </span>
+                                            <span className="block text-[9px] font-semibold text-slate-400">
+                                              {item.expected != null
+                                                ? `${formatPeso(item.expected)} expected`
+                                                : "No expected amount set"}
+                                            </span>
+                                          </span>
+                                        </button>
+                                      ))}
+                                      {otherSuggestions.length > 0 && (
+                                        <>
+                                          {duesSuggestions.length > 0 && (
+                                            <div className="mx-3 my-1 border-t border-slate-100" />
+                                          )}
+                                          {otherSuggestions.map((item) => (
+                                            <button
+                                              key={item.key}
+                                              type="button"
+                                              onClick={() =>
+                                                chooseSourceSuggestion(
+                                                  index,
+                                                  item,
+                                                )
+                                              }
+                                              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
+                                            >
+                                              <span className="font-semibold text-slate-700">
+                                                {item.name}
+                                              </span>
+                                              <span className="text-[10px] font-semibold text-slate-400">
+                                                Type a custom source
+                                              </span>
+                                            </button>
+                                          ))}
+                                        </>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                        </div>
+                        <div className="flex items-start justify-end gap-2 sm:justify-start">
+                        <div className="relative mt-1 w-36 shrink-0">
+                          <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-xs font-bold text-slate-500">
+                            ₱
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            autoComplete="off"
+                            className={withFieldError(
+                              `sourceAmount-${index}`,
+                              "w-full rounded-lg border border-slate-300 bg-white py-2 pl-7 pr-2 text-right text-xs text-slate-800 outline-none transition placeholder:text-slate-400 placeholder:opacity-60 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10",
+                            )}
+                            value={source.amount}
+                            onChange={(event) =>
+                              updateRowAmount(index, event.target.value)
+                            }
+                            onFocus={(event) => event.target.select()}
+                            onBlur={(event) =>
+                              updateSourceRow(
+                                index,
+                                "amount",
+                                formatAmountValue(event.target.value),
+                              )
+                            }
+                            placeholder="0.00"
+                            aria-label={`Amount for source of funds ${index + 1}`}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => collapseSourceRow(index)}
+                          className="mt-1 shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-[10px] font-black text-[#4A0E17] hover:bg-slate-50"
+                        >
+                          Done
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeSourceRow(index)}
+                          aria-label={`Remove source of funds ${index + 1}`}
+                          className="mt-1 shrink-0 rounded-lg border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                        >
+                          ✕
+                        </button>
+                        </div>
+                          </div>
+                          {String(source.name || "").trim() && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded-md border px-1.5 py-0.5 text-[9px] font-bold ${getFundSourceBasisClass(
+                                  source.basis,
+                                )}`}
+                              >
+                                {source.basis || "Manual"}
+                              </span>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
-                  </datalist>
-                  {duesCollections.length === 0 && (
-                    <span className="mt-1 block text-[10px] font-normal text-slate-500">
-                      No dues collections created yet — type the fund source
-                      manually.
-                    </span>
-                  )}
-                </label>
-                <label className={labelClass}>
-                  Total Budget Allocation (PHP){" "}
-                  <span className="text-rose-600">*</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className={inputClass}
-                    name="totalBudgetAllocation"
-                    value={proposal.totalBudgetAllocation}
-                    onChange={updateProposalField}
-                    required
-                  />
+                  </div>
+                  {proposal.proposalType !== "collection" && (
+                    <>
+                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={addSourceRow}
+                      className="text-[10px] font-bold text-[#4A0E17] hover:underline"
+                    >
+                      + Add another source
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addBorrowedSourceRow}
+                      className="text-[10px] font-bold text-violet-700 hover:underline"
+                    >
+                      + Add borrowed funds
+                    </button>
+                  </div>
                   {linkedFee && (
-                    <span className="mt-1 block text-[10px] font-normal text-slate-500">
+                    <span className="mt-2 block text-[10px] font-normal text-slate-500">
                       From {linkedFee.title}:{" "}
+                      <span className="font-bold text-slate-700">
+                        {formatPeso(linkedFeeCollected)} collected
+                      </span>{" "}
+                      of{" "}
                       {linkedFeeTotal != null
                         ? `${formatPeso(linkedFeeTotal)} expected`
-                        : "no amount set"}
+                        : "no expected amount set"}
                       {Number(linkedFee.targetMemberCount) > 0 &&
                         Number(linkedFee.amount) > 0 &&
                         ` (${linkedFee.targetMemberCount} members × ${formatPeso(linkedFee.amount)})`}
                       .{" "}
+                      <button
+                        type="button"
+                        onClick={() => applyFeeAmount(linkedFeeCollected, "Collected")}
+                        className="font-bold text-[#4A0E17] hover:underline"
+                      >
+                        Use collected amount
+                      </button>
                       {linkedFeeTotal != null && (
-                        <button
-                          type="button"
-                          onClick={applyFeeBudget}
-                          className="font-bold text-[#4A0E17] hover:underline"
-                        >
-                          Use expected total
-                        </button>
+                        <>
+                          {" or "}
+                          <button
+                            type="button"
+                            onClick={() => applyFeeAmount(linkedFeeTotal, "Expected")}
+                            className="font-bold text-[#4A0E17] hover:underline"
+                          >
+                            use expected amount
+                          </button>
+                        </>
                       )}
                     </span>
                   )}
-                </label>
+                    </>
+                  )}
+                </div>
+                <div className="rounded-xl border border-[#4A0E17]/15 border-l-4 border-l-[#D4AF37] bg-[#4A0E17]/5 p-4 md:col-span-2">
+                  <p className="text-[10px] font-black uppercase tracking-[0.15em] text-[#7A610D]">
+                    {proposal.proposalType === "collection"
+                      ? "Expected Collection"
+                      : "Total Budget Allocation"}
+                  </p>
+                  <p className="mt-1 text-xs font-bold text-[#4A0E17]">
+                    {formatPeso(proposalTotal)}
+                  </p>
+                  <p className="mt-1 text-[10px] font-semibold text-slate-500">
+                    Auto-computed from {totalSourceCount} source
+                    {totalSourceCount === 1 ? "" : "s"}.
+                  </p>
+                </div>
                 <label className={labelClass}>
                   Project Lead Person <span className="text-rose-600">*</span>
                   <input
-                    className={inputClass}
+                    className={withFieldError("projectLeadPerson")}
                     name="projectLeadPerson"
                     value={proposal.projectLeadPerson}
                     onChange={handleLeadPersonChange}
+                    placeholder="Juan Dela Cruz"
                     required
                   />
                 </label>
                 <label className={labelClass}>
                   Project Lead Contact <span className="text-rose-600">*</span>
                   <input
-                    className={inputClass}
+                    className={withFieldError("projectLeadContact")}
                     name="projectLeadContact"
                     value={proposal.projectLeadContact}
                     onChange={handleLeadContactChange}
                     placeholder="Phone number or email address"
                     required
                   />
-                </label>
-                <label className="mt-1 flex items-center gap-2 text-[11px] font-bold text-slate-700 md:col-span-2">
-                  <input
-                    type="checkbox"
-                    name="requiresFeeCollection"
-                    checked={proposal.requiresFeeCollection}
-                    onChange={updateProposalField}
-                    className="h-4 w-4 rounded border-slate-300 text-[#4A0E17]"
-                  />
-                  This activity will require a dues collection.
                 </label>
               </div>
             </section>
@@ -922,7 +2944,10 @@ export default function ResolutionModal({
                       multiple
                       accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg"
                       onChange={(event) => handleFiles(event, "resolution")}
-                      className={`${inputClass} file:mr-3 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white`}
+                      className={withFieldError(
+                        "resolutionFiles",
+                        `${inputClass} file:mr-3 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white`,
+                      )}
                     />
                   </label>
                   {renderFileList(

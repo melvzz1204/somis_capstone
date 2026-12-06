@@ -2,8 +2,11 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
 import { useToast } from "../util/toastContext";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
+import { confirmDialog } from "../component/confirmModal";
 import MobileTabBar from "../component/mobileTabBar";
 import NavCountBadge from "../component/navCountBadge";
+import { countUniqueMembers } from "../util/memberRoster";
 import OrganizationMembers from "../component/organization-main/organizationMembers";
 import ResolutionReview from "../component/organization-main/resolutionReview";
 import MeetingManager from "../component/organization-main/meetingManager";
@@ -13,7 +16,20 @@ import {
 } from "../component/organization-main/organizationDocumentIcons";
 import OrganizationDocumentWorkspace from "../component/organization-main/organizationDocumentWorkspace";
 import AcademicPeriodSettings from "../component/organization-main/AcademicPeriodSettings";
+import SignatoryStatusCard from "../component/organization-main/signatoryStatusText";
 import FeeModal from "../component/organization-main/feesModal";
+import { useUnreadMeetings } from "../util/useUnreadMeetings";
+import { useNotificationBadges } from "../util/useNotificationBadges";
+
+const TAB_BADGE_KEYS = {
+  resolutions: "resolutions",
+  dues: "dues",
+  "annual-report": "annualReport",
+  "activity-plan": "activityPlan",
+};
+import DuesRejectionModal from "../component/organization-main/duesRejectionModal";
+import DueDateNotice from "../component/organization-main/dueDateNotice";
+import { getDuesApprovalState } from "../util/feeApproval";
 import LogoutButton from "../component/logoutButton";
 import {
   formatAcademicPeriod,
@@ -173,6 +189,17 @@ export default function OrgDashboard() {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState("overview");
+  const { unreadCount: unreadMeetingCount, markAllViewed } =
+    useUnreadMeetings();
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "meetings") markAllViewed();
+    const badgeKey = TAB_BADGE_KEYS[tab];
+    if (badgeKey) markNotificationsSeen(badgeKey);
+  };
   const [rosterView, setRosterView] = useState("officers");
   const [user, setUser] = useState(() => {
     try {
@@ -603,7 +630,7 @@ export default function OrgDashboard() {
             )}
             {programFallback && (
               <p className="border-b border-amber-100 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
-                No exact {programFilter} match in the roster — showing all
+                No exact {programFilter} match in the roster. Showing all
                 members.
               </p>
             )}
@@ -635,7 +662,7 @@ export default function OrgDashboard() {
                   <span className="text-[11px] text-slate-500">
                     {[member.program, member.email]
                       .filter(Boolean)
-                      .join(" — ")}
+                      .join(", ")}
                   </span>
                 </button>
               ))
@@ -664,6 +691,7 @@ export default function OrgDashboard() {
   const [feeNotice, setFeeNotice] = useState("");
   const [isFeeModalOpen, setIsFeeModalOpen] = useState(false);
   const [editingFee, setEditingFee] = useState(null);
+  const [rejectionFee, setRejectionFee] = useState(null);
   const [feeView, setFeeView] = useState("active");
   const [expandedFeeIds, setExpandedFeeIds] = useState({});
   // Pres. can adjust a dues collection deadline after approval. Track the fee
@@ -738,12 +766,14 @@ export default function OrgDashboard() {
   };
 
   const handleDeleteFee = async (fee) => {
-    if (
-      !window.confirm(
+    const confirmed = await confirmDialog({
+      title: "Delete archived collection?",
+      message:
         "Permanently delete this archived collection and its linked payment records?",
-      )
-    )
-      return;
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await API.delete(`/fees/${fee._id}`);
       setFeeDrives((current) =>
@@ -865,6 +895,17 @@ export default function OrgDashboard() {
     }
   }, []);
 
+  useRealtimeRefresh(
+    ["resolutions", "orgmembers", "fees", "organizations"],
+    () => {
+      loadResolutions();
+      loadOrganizationMembers();
+      loadFeeDrives(true);
+      loadClasses();
+    },
+    { organizationId: user?.organization?._id || user?.organization || "" },
+  );
+
   // Class detail modal (view officers + roster per class).
   const [viewingClassId, setViewingClassId] = useState(null);
   const [classDetail, setClassDetail] = useState(null);
@@ -950,9 +991,10 @@ export default function OrgDashboard() {
     loadClasses();
   }, [user, loadClasses]);
 
-  const memberCount = organizationMembers.filter(
-    (member) => member.role === "Member",
-  ).length;
+  // Nav badge counts the whole roster (officers included) except the adviser
+  // and dean, who attend as signatories rather than as organization members.
+  // Duplicate email rows are counted once (see countUniqueMembers).
+  const memberCount = countUniqueMembers(organizationMembers);
 
   const handleResolutionReview = async (resolution, review) => {
     setResolutionActionId(resolution._id);
@@ -1095,12 +1137,13 @@ export default function OrgDashboard() {
   };
 
   const handleDeleteClass = async (classOrg) => {
-    if (
-      !window.confirm(
-        `Delete class ${classOrg.name}? This permanently removes its users and roster.`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Delete class?",
+      message: `Delete class ${classOrg.name}? This permanently removes its users and roster.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await API.delete(`/organizations/classes/${classOrg._id}`);
       setClasses((current) =>
@@ -1180,7 +1223,7 @@ export default function OrgDashboard() {
           {/* Navigation Links */}
           <nav className="space-y-1.5 text-xs font-medium">
             <button
-              onClick={() => setActiveTab("overview")}
+              onClick={() => selectTab("overview")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "overview"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1194,7 +1237,7 @@ export default function OrgDashboard() {
             </button>
 
             <button
-              onClick={() => setActiveTab("members")}
+              onClick={() => selectTab("members")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "members"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1209,7 +1252,7 @@ export default function OrgDashboard() {
             </button>
 
             <button
-              onClick={() => setActiveTab("resolutions")}
+              onClick={() => selectTab("resolutions")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "resolutions"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1220,17 +1263,11 @@ export default function OrgDashboard() {
                 className={`w-4 h-4 ${activeTab === "resolutions" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Resolutions</span>
-              <NavCountBadge
-                count={
-                  resolutions.filter(
-                    (resolution) => resolution.status === "Submitted",
-                  ).length
-                }
-              />
+              <NavCountBadge count={notificationCounts.resolutions} />
             </button>
 
             <button
-              onClick={() => setActiveTab("dues")}
+              onClick={() => selectTab("dues")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "dues"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1241,18 +1278,12 @@ export default function OrgDashboard() {
                 className={`w-4 h-4 ${activeTab === "dues" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Dues Collection</span>
-              <NavCountBadge
-                count={
-                  feeDrives.filter(
-                    (fee) => fee.approvalStatus === "pending_adviser",
-                  ).length
-                }
-              />
+              <NavCountBadge count={notificationCounts.dues} />
             </button>
 
             {org.organizationType === "parent" && (
               <button
-                onClick={() => setActiveTab("classes")}
+                onClick={() => selectTab("classes")}
                 className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                   activeTab === "classes"
                     ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1268,7 +1299,7 @@ export default function OrgDashboard() {
             )}
 
             <button
-              onClick={() => setActiveTab("annual-report")}
+              onClick={() => selectTab("annual-report")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "annual-report"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1279,10 +1310,11 @@ export default function OrgDashboard() {
                 className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Accomplishment Report</span>
+              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
 
             <button
-              onClick={() => setActiveTab("meetings")}
+              onClick={() => selectTab("meetings")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "meetings"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1293,10 +1325,11 @@ export default function OrgDashboard() {
                 className={`w-4 h-4 ${activeTab === "meetings" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Meetings</span>
+              <NavCountBadge count={unreadMeetingCount} />
             </button>
 
             <button
-              onClick={() => setActiveTab("activity-plan")}
+              onClick={() => selectTab("activity-plan")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "activity-plan"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1307,10 +1340,11 @@ export default function OrgDashboard() {
                 className={`w-4 h-4 ${activeTab === "activity-plan" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Organization Plan</span>
+              <NavCountBadge count={notificationCounts.activityPlan} />
             </button>
 
             {/*    <button
-              onClick={() => setActiveTab("clearance")}
+              onClick={() => selectTab("clearance")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "clearance"
                   ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -1377,7 +1411,7 @@ export default function OrgDashboard() {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={[
             {
               id: "overview",
@@ -1390,18 +1424,14 @@ export default function OrgDashboard() {
               label: "Resolutions",
               shortLabel: "Resolutions",
               icon: <ResolutionIcon />,
-              count: resolutions.filter(
-                (resolution) => resolution.status === "Submitted",
-              ).length,
+              count: notificationCounts.resolutions,
             },
             {
               id: "dues",
               label: "Dues",
               shortLabel: "Dues",
               icon: <ResolutionIcon />,
-              count: feeDrives.filter(
-                (fee) => fee.approvalStatus === "pending_adviser",
-              ).length,
+              count: notificationCounts.dues,
             },
             ...(org.organizationType === "parent"
               ? [
@@ -1420,17 +1450,20 @@ export default function OrgDashboard() {
               label: "Accomplishment Report",
               shortLabel: "Accomp. Report",
               icon: <AnnualReportIcon />,
+              count: notificationCounts.annualReport,
             },
             {
               id: "meetings",
               label: "Meetings",
               icon: <CalendarEventIcon />,
+              count: unreadMeetingCount,
             },
             {
               id: "activity-plan",
               label: "Organization Plan",
               shortLabel: "Org Plan",
               icon: <ActivityPlanIcon />,
+              count: notificationCounts.activityPlan,
             },
             {
               id: "clearance",
@@ -1497,6 +1530,8 @@ export default function OrgDashboard() {
                   </p>
                 </div>
               </div>
+
+              <SignatoryStatusCard currentStage="president" />
 
               <AcademicPeriodSettings organization={organization} readOnly />
 
@@ -1720,13 +1755,15 @@ export default function OrgDashboard() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (
-                          !window.confirm(
+                      onClick={async () => {
+                        const confirmed = await confirmDialog({
+                          title: "Create dues collection?",
+                          message:
                             "Once this collection is created and a student or member has paid, it cannot be edited. Do you want to continue?",
-                          )
-                        )
-                          return;
+                          confirmLabel: "Continue",
+                          tone: "warning",
+                        });
+                        if (!confirmed) return;
                         setEditingFee(null);
                         setIsFeeModalOpen(true);
                       }}
@@ -1798,10 +1835,13 @@ export default function OrgDashboard() {
                     const cardFeeId = fee._id || `dues-${idx}`;
                     // An approved fee takes precedence over a stale pending
                     // request left in client state by an older approval flow.
+                    // Only a stored dueDate is a real pending request.
                     const pendingChange =
-                      fee.approvalStatus === "approved"
+                      fee.approvalStatus === "approved" ||
+                      !fee.pendingDueDateChange?.dueDate
                         ? null
                         : fee.pendingDueDateChange;
+                    const approval = getDuesApprovalState(fee);
                     return (
                     <div
                       key={cardFeeId}
@@ -1826,23 +1866,21 @@ export default function OrgDashboard() {
                             {feeStatusLabel(fee.status)}
                           </span>
                           <span
-                            className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
-                              fee.approvalStatus === "approved"
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                : fee.approvalStatus === "rejected"
-                                  ? "border-rose-200 bg-rose-50 text-rose-700"
-                                  : "border-amber-200 bg-amber-50 text-amber-800"
-                            }`}
+                            className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${approval.className}`}
                           >
-                            {fee.approvalStatus === "approved"
-                              ? "Adviser Approved"
-                              : pendingChange
-                                ? "Due Date Pending Adviser"
-                                : fee.approvalStatus === "rejected"
-                                  ? "Adviser Rejected"
-                                  : "Pending Adviser Approval"}
+                            {approval.label}
                           </span>
+                          {approval.isRejected && approval.hasComment && (
+                            <button
+                              type="button"
+                              onClick={() => setRejectionFee(fee)}
+                              className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-50"
+                            >
+                              View comment
+                            </button>
+                          )}
                         </div>
+                        <DueDateNotice fee={fee} />
                       </div>
                       {fee.description && (
                         <p className="text-xs text-slate-600 line-clamp-2">
@@ -2089,7 +2127,7 @@ export default function OrgDashboard() {
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <p className="text-xs font-extrabold text-emerald-800">
-                      Class registered — share these single-use setup links
+                      Class registered. Share these single-use setup links
                       (expire in 24 hours):
                     </p>
                     <button
@@ -2308,6 +2346,13 @@ export default function OrgDashboard() {
         user={user}
         fee={editingFee}
       />
+
+      {rejectionFee && (
+        <DuesRejectionModal
+          fee={rejectionFee}
+          onClose={() => setRejectionFee(null)}
+        />
+      )}
 
       {isSuborganizationModalOpen && (
         <div className="modal-backdrop">

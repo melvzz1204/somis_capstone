@@ -1,5 +1,11 @@
-import { useEffect } from "react";
-import { getStatusClass } from "../../util/resolutionStatus";
+import { useEffect, useRef, useState } from "react";
+import {
+  formatActivityCategory,
+  formatTargetVenue,
+  getFundSources,
+  getStatusClass,
+} from "../../util/resolutionStatus";
+import FundSourceBreakdown from "./fundSourceBreakdown";
 
 const apiOrigin = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api/v1"
@@ -33,7 +39,7 @@ function Detail({ label, children }) {
       <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
         {label}
       </dt>
-      <dd className="mt-1 text-sm font-semibold leading-5 text-slate-800">
+      <dd className="mt-1 whitespace-pre-line text-sm font-semibold leading-5 text-slate-800">
         {children || "Not provided"}
       </dd>
     </div>
@@ -60,13 +66,71 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
+  const paperRef = useRef(null);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
   if (!resolution) return null;
 
   const proposal = resolution.activityProposal || {};
+  const fundSources = getFundSources(resolution.activityProposal);
   const meeting =
     resolution.meeting && typeof resolution.meeting === "object"
       ? resolution.meeting
       : null;
+
+  const handleDownloadPdf = async () => {
+    const paper = paperRef.current;
+    if (!paper || isDownloading) return;
+
+    setIsDownloading(true);
+    setDownloadError("");
+    try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import("html2canvas-pro"),
+        import("jspdf"),
+      ]);
+      const canvas = await html2canvas(paper, {
+        backgroundColor: "#ffffff",
+        scale: 2,
+        useCORS: true,
+        logging: false,
+      });
+      const imageData = canvas.toDataURL("image/jpeg", 0.95);
+      const pageWidth = 210;
+      const pageHeight = 297;
+      const imageWidth = pageWidth;
+      const imageHeight = (canvas.height * imageWidth) / canvas.width;
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+      });
+
+      let heightLeft = imageHeight;
+      let position = 0;
+      pdf.addImage(imageData, "JPEG", 0, position, imageWidth, imageHeight);
+      heightLeft -= pageHeight;
+      while (heightLeft > 0) {
+        position -= pageHeight;
+        pdf.addPage();
+        pdf.addImage(imageData, "JPEG", 0, position, imageWidth, imageHeight);
+        heightLeft -= pageHeight;
+      }
+
+      const fileBase = [resolution.resolutionNumber, resolution.title]
+        .filter(Boolean)
+        .join("-")
+        .replace(/[^a-z0-9-]+/gi, "-")
+        .replace(/^-+|-+$/g, "");
+      pdf.save(`${fileBase || "Resolution"}.pdf`);
+    } catch (error) {
+      console.error("Unable to generate resolution PDF:", error);
+      setDownloadError("Unable to generate the PDF. Please try again.");
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   return (
     <div
@@ -119,18 +183,24 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                 <p className="mt-2 text-[11px] font-semibold text-amber-700">
                   Resubmission of{" "}
                   {resolution.baseResolutionNumber || "the original filing"} ·
-                  Revision {resolution.resubmitCount} — revised after a
+                  Revision {resolution.resubmitCount}, revised after a
                   previous rejection
                 </p>
               )}
+            {downloadError && (
+              <p className="mt-2 text-[11px] font-semibold text-rose-600">
+                {downloadError}
+              </p>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
-              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+              onClick={handleDownloadPdf}
+              disabled={isDownloading}
+              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Print
+              {isDownloading ? "Generating..." : "Download PDF"}
             </button>
             <button
               type="button"
@@ -144,7 +214,10 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-8">
-          <article className="mx-auto max-w-3xl space-y-6 bg-white px-5 py-7 shadow-sm sm:px-10 sm:py-10">
+          <article
+            ref={paperRef}
+            className="mx-auto max-w-3xl space-y-6 bg-white px-5 py-7 shadow-sm sm:px-10 sm:py-10"
+          >
             <header className="border-b-2 border-[#4A0E17] pb-5 text-center">
               <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
                 Marinduque State University
@@ -214,11 +287,53 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
               </DocumentSection>
             )}
 
-            <DocumentSection title="Embedded Activity Proposal">
+            <DocumentSection
+              title={
+                proposal.proposalType === "collection"
+                  ? "Dues Collection Resolution"
+                  : "Embedded Activity Proposal"
+              }
+            >
+              {proposal.proposalType === "collection" ? (
+                <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+                  <Detail label="Collection Title">
+                    {proposal.duesCollectionTitle || proposal.proposalTitle}
+                  </Detail>
+                  <Detail label="Fee Category">
+                    {proposal.duesCollectionCategoryLabel ||
+                      proposal.duesCollectionCategory}
+                  </Detail>
+                  <Detail label="Amount per Student">
+                    {formatCurrency(proposal.duesCollectionAmount)}
+                  </Detail>
+                  <Detail label="Target Year Level">
+                    {proposal.duesCollectionTargetYearLevel || "All"}
+                  </Detail>
+                  <Detail label="Expected Members">
+                    {proposal.expectedAttendees}
+                  </Detail>
+                  <Detail label="Expected Collection">
+                    {formatCurrency(proposal.totalBudgetAllocation)}
+                  </Detail>
+                  <div className="sm:col-span-2">
+                    <Detail label="Fund Source">
+                      {proposal.duesCollectionTitle || proposal.sourceOfFunds}
+                    </Detail>
+                  </div>
+                  <Detail label="Project Lead">
+                    {proposal.projectLeadPerson}
+                  </Detail>
+                  <Detail label="Project Lead Contact">
+                    {proposal.projectLeadContact}
+                  </Detail>
+                </dl>
+              ) : (
               <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
-                <Detail label="Proposal Title">{proposal.proposalTitle}</Detail>
+                <Detail label="Proposal Title">
+                  <span className="capitalize">{proposal.proposalTitle}</span>
+                </Detail>
                 <Detail label="Activity Category">
-                  {proposal.activityCategory}
+                  {formatActivityCategory(proposal)}
                 </Detail>
                 <div className="sm:col-span-2">
                   <Detail label="Objectives">
@@ -240,7 +355,9 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                 <Detail label="Requested End">
                   {formatDateTime(proposal.requestedEndDateTime)}
                 </Detail>
-                <Detail label="Target Venue">{proposal.targetVenue}</Detail>
+                <Detail label="Target Venue">
+                  {formatTargetVenue(proposal)}
+                </Detail>
                 <Detail label="Target Audience">
                   {proposal.targetAudience}
                 </Detail>
@@ -250,9 +367,39 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                 <Detail label="Total Budget Allocation">
                   {formatCurrency(proposal.totalBudgetAllocation)}
                 </Detail>
-                <Detail label="Source of Funds">
-                  {proposal.sourceOfFunds}
-                </Detail>
+                {proposal.requiresFeeCollection &&
+                  Number(proposal.duesCollectionAmount) > 0 && (
+                    <Detail label="Dues Collection">
+                      {formatCurrency(proposal.duesCollectionAmount)} per
+                      student
+                      {proposal.duesCollectionCategoryLabel
+                        ? ` · ${proposal.duesCollectionCategoryLabel}`
+                        : ""}
+                      {proposal.duesCollectionTitle
+                        ? ` · ${proposal.duesCollectionTitle}`
+                        : ""}
+                    </Detail>
+                  )}
+                <div className="sm:col-span-2">
+                  <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                    Source of Funds
+                  </dt>
+                  <dd className="mt-1">
+                    {fundSources.length > 0 ? (
+                      <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
+                        {fundSources.map((source, index) => (
+                          <div key={`${source.name}-${index}`}>
+                            <FundSourceBreakdown source={source} />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-line text-sm font-semibold leading-5 text-slate-800">
+                        {proposal.sourceOfFunds}
+                      </p>
+                    )}
+                  </dd>
+                </div>
                 <Detail label="Project Lead">
                   {proposal.projectLeadPerson}
                 </Detail>
@@ -260,6 +407,7 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                   {proposal.projectLeadContact}
                 </Detail>
               </dl>
+              )}
             </DocumentSection>
 
             {(resolution.attachments?.length > 0 ||
@@ -293,7 +441,7 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                   {resolution.status === "Adopted"
                     ? "Resolution Adopted"
                     : resolution.status === "Rejected"
-                      ? "Resolution Review — Rejected"
+                      ? "Resolution Review: Rejected"
                       : "Review Chain in Progress"}
                 </p>
                 <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-5">
@@ -312,7 +460,7 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                         </p>
                         <p className="text-[10px] text-slate-400">
                           {review?.reviewedAt
-                            ? `${review.decision} — E-signed ${formatDateTime(review.reviewedAt)}`
+                            ? `${review.decision} · E-signed ${formatDateTime(review.reviewedAt)}`
                             : "Signature pending"}
                         </p>
                       </div>

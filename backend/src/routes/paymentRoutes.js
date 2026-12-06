@@ -1,7 +1,12 @@
 const express = require("express");
 const {
   createPayment,
+  createBulkPayment,
   recordCashPayment,
+  recordBulkCashPayments,
+  recordStudentBulkCashPayments,
+  recordAttendanceFineCashPayments,
+  createAttendanceFinePayment,
   verifyBatchPdf,
   getMyPayment,
   listMyPayments,
@@ -40,6 +45,30 @@ const MEMBER_PORTAL_ROLES = [
 
 router.get("/audit", protect, authorize("treasurer"), listPaymentAudit);
 router.post("/cash", protect, authorize("treasurer"), recordCashPayment);
+router.post(
+  "/cash/bulk",
+  protect,
+  authorize("treasurer"),
+  recordBulkCashPayments,
+);
+router.post(
+  "/cash/bulk-student",
+  protect,
+  authorize("treasurer"),
+  recordStudentBulkCashPayments,
+);
+router.post(
+  "/attendance-fines/cash",
+  protect,
+  authorize("treasurer"),
+  recordAttendanceFineCashPayments,
+);
+router.post(
+  "/attendance-fines",
+  protect,
+  authorize(...MEMBER_PORTAL_ROLES),
+  createAttendanceFinePayment,
+);
 // Class collection flow: class treasurers record and remit classmate
 // payments; the organization treasurer verifies them afterwards.
 router.post(
@@ -74,6 +103,12 @@ router.post(
   uploadReceipt,
 );
 router.post("/", protect, authorize(...MEMBER_PORTAL_ROLES), createPayment);
+router.post(
+  "/bulk",
+  protect,
+  authorize(...MEMBER_PORTAL_ROLES),
+  createBulkPayment,
+);
 router.get(
   "/:paymentId",
   protect,

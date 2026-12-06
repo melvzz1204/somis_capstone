@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import API from "../../api/axios";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
-import { getStatusClass } from "../../util/resolutionStatus";
+import ResolutionRejectionModal from "./resolutionRejectionModal";
+import FundSourceBreakdown from "./fundSourceBreakdown";
+import {
+  formatActivityCategory,
+  getFundingTotal,
+  getFundSources,
+  getRejectionReview,
+  getStatusClass,
+  REJECTION_REASONS,
+} from "../../util/resolutionStatus";
 
 const formatDateTime = (value) =>
   value
@@ -82,6 +92,12 @@ const reviewHistory = [
   ["ovpsasReview", "OVPSAS"],
 ];
 
+const getReasonValue = (remarks) => {
+  const value = String(remarks || "").trim();
+  if (!value) return "";
+  return REJECTION_REASONS.includes(value) ? value : "Others";
+};
+
 export default function ResolutionReview({
   resolutions,
   isLoading,
@@ -92,6 +108,12 @@ export default function ResolutionReview({
   const config = reviewConfig[reviewRole] || reviewConfig.president;
   const [reviewForms, setReviewForms] = useState({});
   const [selectedResolution, setSelectedResolution] = useState(null);
+  const [rejectionResolution, setRejectionResolution] = useState(null);
+  // Cards start collapsed so the review queue is easy to scan; the arrow
+  // expands the funding, review history, and decision form.
+  const [expandedResolutions, setExpandedResolutions] = useState(
+    () => new Set(),
+  );
   const [statusFilter, setStatusFilter] = useState("All");
   const [digitalSignature, setDigitalSignature] = useState("");
   const [isLoadingSignature, setIsLoadingSignature] = useState(true);
@@ -133,6 +155,26 @@ export default function ResolutionReview({
       ...current,
       [resolutionId]: { remarks: value },
     }));
+  };
+
+  const handleReasonChange = (resolutionId, value) => {
+    if (value === "Others") {
+      updateReviewField(resolutionId, "");
+      window.requestAnimationFrame(() => {
+        document.getElementById(`reject-remarks-${resolutionId}`)?.focus();
+      });
+      return;
+    }
+    updateReviewField(resolutionId, value);
+  };
+
+  const toggleResolutionExpanded = (resolutionId) => {
+    setExpandedResolutions((current) => {
+      const next = new Set(current);
+      if (next.has(resolutionId)) next.delete(resolutionId);
+      else next.add(resolutionId);
+      return next;
+    });
   };
 
   const submitDecision = async (resolution, decision) => {
@@ -220,15 +262,26 @@ export default function ResolutionReview({
           </p>
         </div>
       ) : (
-        <div className="divide-y divide-slate-200 border border-slate-200 bg-white">
+        <div className="space-y-6 rounded-2xl border border-slate-200/70 bg-slate-100/70 p-4 sm:p-5">
           {filteredResolutions.map((resolution) => {
             const proposal = resolution.activityProposal || {};
+            const fundSources = getFundSources(resolution.activityProposal);
+            const fundingTotal = getFundingTotal(resolution.activityProposal);
+            const basisTotals = fundSources.reduce((totals, source) => {
+              totals[source.basis] =
+                (totals[source.basis] || 0) + source.amount;
+              return totals;
+            }, {});
             const isActionable = resolution.status === config.expectedStatus;
             const isFinal = ["Adopted", "Rejected"].includes(resolution.status);
             const isActing = actionId === resolution._id;
+            const isExpanded = expandedResolutions.has(resolution._id);
 
             return (
-              <article key={resolution._id} className="p-5">
+              <article
+                key={resolution._id}
+                className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+              >
                 <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -257,6 +310,16 @@ export default function ResolutionReview({
                       >
                         {resolution.status}
                       </span>
+                      {resolution.status === "Rejected" &&
+                        getRejectionReview(resolution) && (
+                          <button
+                            type="button"
+                            onClick={() => setRejectionResolution(resolution)}
+                            className="rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                          >
+                            View comment
+                          </button>
+                        )}
                     </div>
                     {resolution.resubmissionOf &&
                       (resolution.resubmitCount || 0) > 0 && (
@@ -264,35 +327,67 @@ export default function ResolutionReview({
                           Resubmission of{" "}
                           {resolution.baseResolutionNumber ||
                             "the original filing"}{" "}
-                          · Revision {resolution.resubmitCount} — revised after
+                          · Revision {resolution.resubmitCount}, revised after
                           a previous rejection
                         </p>
                       )}
                     <p className="mt-2 text-xs leading-5 text-slate-600">
-                      Embeds:{" "}
-                      <span className="font-semibold text-slate-700">
-                        {proposal.proposalTitle}
-                      </span>{" "}
-                      · {proposal.activityCategory}
+                      {proposal.proposalType === "collection" ? (
+                        <>
+                          Collection:{" "}
+                          <span className="font-semibold text-slate-700 capitalize">
+                            {proposal.duesCollectionTitle ||
+                              proposal.proposalTitle}
+                          </span>{" "}
+                          ·{" "}
+                          {proposal.duesCollectionCategoryLabel ||
+                            proposal.duesCollectionCategory}
+                        </>
+                      ) : (
+                        <>
+                          Embeds:{" "}
+                          <span className="font-semibold text-slate-700 capitalize">
+                            {proposal.proposalTitle}
+                          </span>{" "}
+                          · {formatActivityCategory(proposal)}
+                        </>
+                      )}
                     </p>
                   </div>
-                  <div className="flex shrink-0 flex-row items-center gap-3 lg:flex-col lg:items-end">
+                  <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
                     <span className="text-[11px] font-semibold text-slate-400">
                       {resolution.submittedAt
                         ? `Submitted ${formatDateTime(resolution.submittedAt)}`
                         : "Not submitted"}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedResolution(resolution)}
-                      className="rounded-lg border border-[#4A0E17] bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17] hover:text-white"
-                    >
-                      View Resolution
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleResolutionExpanded(resolution._id)
+                        }
+                        aria-expanded={isExpanded}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:border-[#4A0E17] hover:text-[#4A0E17]"
+                      >
+                        {isExpanded ? "Hide full" : "Show full"}
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform ${
+                            isExpanded ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedResolution(resolution)}
+                        className="rounded-lg border border-[#4A0E17] bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17] hover:text-white"
+                      >
+                        View Resolution
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <dl className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 border-y border-slate-100 py-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-3 border-y border-slate-100 py-5 text-xs sm:grid-cols-2 lg:grid-cols-3">
                   <div>
                     <dt className="font-semibold text-slate-400">
                       Basis Meeting
@@ -305,18 +400,87 @@ export default function ResolutionReview({
                     </dd>
                   </div>
                   <div>
-                    <dt className="font-semibold text-slate-400">Schedule</dt>
+                    <dt className="font-semibold text-slate-400">
+                      {proposal.proposalType === "collection"
+                        ? "Target Year Level"
+                        : "Schedule"}
+                    </dt>
                     <dd className="mt-0.5 font-bold text-slate-700">
-                      {formatDateTime(proposal.requestedStartDateTime)}
+                      {proposal.proposalType === "collection"
+                        ? proposal.duesCollectionTargetYearLevel || "All"
+                        : formatDateTime(proposal.requestedStartDateTime)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="font-semibold text-slate-400">Budget</dt>
+                    <dt className="font-semibold text-slate-400">
+                      {proposal.proposalType === "collection"
+                        ? "Expected Collection"
+                        : "Budget"}
+                    </dt>
                     <dd className="mt-0.5 font-bold text-slate-700">
                       {formatCurrency(proposal.totalBudgetAllocation)}
                     </dd>
                   </div>
                 </dl>
+
+                {proposal.requiresFeeCollection &&
+                  Number(proposal.duesCollectionAmount) > 0 && (
+                    <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs">
+                      <p className="font-extrabold text-amber-900">
+                        Dues Collection:{" "}
+                        {formatCurrency(proposal.duesCollectionAmount)} per
+                        student
+                      </p>
+                      <p className="mt-1 text-amber-800">
+                        {proposal.duesCollectionCategoryLabel ||
+                          "Fee category not set"}
+                        {proposal.duesCollectionTitle
+                          ? ` · ${proposal.duesCollectionTitle}`
+                          : ""}
+                      </p>
+                      {proposal.proposalType === "collection" && (
+                        <p className="mt-1 text-amber-800">
+                          {proposal.duesCollectionTargetYearLevel || "All"} ·{" "}
+                          {proposal.expectedAttendees} expected members
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                {isExpanded && (
+                  <>
+                    {fundSources.length > 0 && (
+                  <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[10px] font-black uppercase tracking-[0.15em] text-slate-500">
+                        {resolution.status === "Adopted"
+                          ? "Approved Source of Funds"
+                          : "Proposed Source of Funds"}
+                      </p>
+                      <p className="text-xs font-extrabold text-[#4A0E17]">
+                        {formatCurrency(fundingTotal)}
+                      </p>
+                    </div>
+                    <ul className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+                      {fundSources.map((source, index) => (
+                        <li key={`${source.name}-${index}`}>
+                          <FundSourceBreakdown source={source} />
+                        </li>
+                      ))}
+                    </ul>
+                    {Object.keys(basisTotals).length > 1 && (
+                      <p className="mt-2 text-[10px] font-semibold text-slate-500">
+                        {["Collected", "Expected", "Manual"]
+                          .filter((basis) => basisTotals[basis] != null)
+                          .map(
+                            (basis) =>
+                              `${formatCurrency(basisTotals[basis])} ${basis.toLowerCase()}`,
+                          )
+                          .join(", ")}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {reviewHistory.some(
                   ([field]) => resolution[field]?.reviewedAt,
@@ -371,9 +535,39 @@ export default function ResolutionReview({
                           </p>
                         )}
                       </div>
-                      <label className="text-[11px] font-bold text-slate-700">
-                        Remarks (Optional)
+                      <div className="text-[11px] font-bold text-slate-700">
+                        <label htmlFor={`reject-reason-${resolution._id}`}>
+                          Reason
+                        </label>
+                        <select
+                          id={`reject-reason-${resolution._id}`}
+                          value={getReasonValue(
+                            reviewForms[resolution._id]?.remarks,
+                          )}
+                          onChange={(event) =>
+                            handleReasonChange(
+                              resolution._id,
+                              event.target.value,
+                            )
+                          }
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                        >
+                          <option value="">Select a reason</option>
+                          {REJECTION_REASONS.map((reason) => (
+                            <option key={reason} value={reason}>
+                              {reason}
+                            </option>
+                          ))}
+                          <option value="Others">Others</option>
+                        </select>
+                        <label
+                          htmlFor={`reject-remarks-${resolution._id}`}
+                          className="mt-3 block"
+                        >
+                          Remarks (required to reject)
+                        </label>
                         <textarea
+                          id={`reject-remarks-${resolution._id}`}
                           value={reviewForms[resolution._id]?.remarks || ""}
                           onChange={(event) =>
                             updateReviewField(resolution._id, event.target.value)
@@ -382,14 +576,19 @@ export default function ResolutionReview({
                           rows={2}
                           className="mt-1 w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
                         />
-                      </label>
+                      </div>
                     </div>
                     <div className="mt-3 flex flex-wrap justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => submitDecision(resolution, "Rejected")}
                         disabled={
-                          isActing || isLoadingSignature || !digitalSignature
+                          isActing ||
+                          isLoadingSignature ||
+                          !digitalSignature ||
+                          !String(
+                            reviewForms[resolution._id]?.remarks || "",
+                          ).trim()
                         }
                         className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -423,6 +622,8 @@ export default function ResolutionReview({
                     </p>
                   </div>
                 ) : null}
+                  </>
+                )}
               </article>
             );
           })}
@@ -433,6 +634,14 @@ export default function ResolutionReview({
         <ResolutionDocumentModal
           resolution={selectedResolution}
           onClose={() => setSelectedResolution(null)}
+        />
+      )}
+
+      {rejectionResolution && (
+        <ResolutionRejectionModal
+          resolution={rejectionResolution}
+          isOpen={Boolean(rejectionResolution)}
+          onClose={() => setRejectionResolution(null)}
         />
       )}
     </div>

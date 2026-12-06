@@ -11,12 +11,14 @@ import {
 } from "lucide-react";
 import API from "../../api/axios";
 import { realtimeSocket } from "../../api/socket";
+import { confirmDialog } from "../confirmModal";
 import {
   formatCountdown,
   getEventLifecycle,
   lifecycleStyles,
 } from "../../util/eventLifecycle";
 import { useToast } from "../../util/toastContext";
+import { formatTargetVenue } from "../../util/resolutionStatus";
 
 let qrCodeModulePromise;
 
@@ -421,12 +423,13 @@ export default function SecretaryEvents({
       (item) => item._id === form.resolution,
     );
     const selectedActivity = selectedResolution?.activityProposal;
-    if (
-      !window.confirm(
-        `Create event "${selectedActivity?.proposalTitle || selectedResolution?.title || "this resolution"}"?\nSchedule: ${formatDateTime(selectedActivity?.requestedStartDateTime)} - ${formatDateTime(selectedActivity?.requestedEndDateTime)}\nVenue: ${selectedActivity?.targetVenue || "N/A"}`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Create event?",
+      message: `Create event "${selectedActivity?.proposalTitle || selectedResolution?.title || "this resolution"}"?\nSchedule: ${formatDateTime(selectedActivity?.requestedStartDateTime)} - ${formatDateTime(selectedActivity?.requestedEndDateTime)}\nVenue: ${formatTargetVenue(selectedActivity) || "N/A"}`,
+      confirmLabel: "Create event",
+      tone: "info",
+    });
+    if (!confirmed) return;
     setSaving(true);
     try {
       markLocalEventMutation();
@@ -454,12 +457,13 @@ export default function SecretaryEvents({
   // view-only so attendance history is never at risk).
   const handleUndoEvent = async (target) => {
     if (!target?._id || undoingEventId) return;
-    if (
-      !window.confirm(
-        `Undo "${target.title || "this event"}"? The linked resolution can be reused for a new event.`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Undo event?",
+      message: `Undo "${target.title || "this event"}"? The linked resolution can be reused for a new event.`,
+      confirmLabel: "Undo",
+      tone: "warning",
+    });
+    if (!confirmed) return;
     setUndoingEventId(target._id);
     try {
       markLocalEventMutation();
@@ -785,13 +789,13 @@ export default function SecretaryEvents({
     if (!attendanceDialog?.event || !record || !checkpoint) return;
     const studentName =
       record.student?.name || record.student?.email || "this student";
-    if (
-      !window.confirm(
-        `Mark ${studentName} present for Day ${checkpoint.day} ${checkpoint.label}? Use this when the student has no mobile data.`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmDialog({
+      title: "Mark attendance?",
+      message: `Mark ${studentName} present for Day ${checkpoint.day} ${checkpoint.label}? Use this when the student has no mobile data.`,
+      confirmLabel: "Mark present",
+      tone: "info",
+    });
+    if (!confirmed) return;
     const key = `${record._id}-${checkpoint.day}-${checkpoint.phase}`;
     setMarkingKey(key);
     setAttendanceError("");
@@ -851,13 +855,13 @@ export default function SecretaryEvents({
 
   const revokeQr = async (event, qr) => {
     if (!event || !qr) return;
-    if (
-      !window.confirm(
-        `Revoke the Day ${qr.day} ${qr.label} QR code? Students will no longer be able to scan it.`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmDialog({
+      title: "Revoke QR code?",
+      message: `Revoke the Day ${qr.day} ${qr.label} QR code? Students will no longer be able to scan it.`,
+      confirmLabel: "Revoke",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       markLocalEventMutation();
       await API.delete(`/events/${event._id}/attendance/qr`, {
@@ -949,7 +953,7 @@ export default function SecretaryEvents({
                     resolution.title,
                 ]
                   .filter(Boolean)
-                  .join(" — ")}
+                  .join(", ")}
               </option>
             ))}
           </select>
@@ -973,10 +977,10 @@ export default function SecretaryEvents({
                 </p>
                 <p className="mt-1">
                   Adopted schedule:{" "}
-                  {formatDateTime(activity?.requestedStartDateTime)} –{" "}
+                  {formatDateTime(activity?.requestedStartDateTime)} -{" "}
                   {formatDateTime(activity?.requestedEndDateTime)}
                 </p>
-                <p className="mt-1">Venue: {activity?.targetVenue}</p>
+                <p className="mt-1">Venue: {formatTargetVenue(activity)}</p>
               </div>
             ) : null;
           })()}
@@ -1065,7 +1069,7 @@ export default function SecretaryEvents({
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-bold text-[#4A0E17]">
+                    <p className="text-sm font-bold text-[#4A0E17] capitalize">
                       {event.title}
                     </p>
                     <span
@@ -1559,7 +1563,7 @@ export default function SecretaryEvents({
                       <option value="all">All days</option>
                       {attendanceDayOptions.map((day) => (
                         <option key={day.day} value={day.day}>
-                          Day {day.day} — {formatEventDay(day.date)}
+                          Day {day.day} · {formatEventDay(day.date)}
                         </option>
                       ))}
                     </select>
@@ -1705,9 +1709,11 @@ export default function SecretaryEvents({
                               {record.fine ? (
                                 <span
                                   className={`rounded-md border px-2 py-1 font-bold ${
-                                    record.fine.status === "WAIVED"
-                                      ? "border-slate-200 bg-slate-50 text-slate-500"
-                                      : "border-rose-200 bg-rose-50 text-rose-700"
+                                    record.fine.status === "PAID"
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                      : record.fine.status === "WAIVED"
+                                        ? "border-slate-200 bg-slate-50 text-slate-500"
+                                        : "border-rose-200 bg-rose-50 text-rose-700"
                                   }`}
                                 >
                                   ₱
@@ -1724,12 +1730,14 @@ export default function SecretaryEvents({
                                           : "checkpoints"
                                       }`
                                     : ""}
-                                  {record.fine.status === "WAIVED"
-                                    ? " · Waived"
-                                    : ""}
+                                  {record.fine.status === "PAID"
+                                    ? " · Paid"
+                                    : record.fine.status === "WAIVED"
+                                      ? " · Exempted"
+                                      : ""}
                                 </span>
                               ) : (
-                                <span className="text-slate-400">—</span>
+                                <span className="text-slate-400">-</span>
                               )}
                             </td>
                           </tr>

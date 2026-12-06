@@ -1,9 +1,11 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
+import { useNotificationBadges } from "../util/useNotificationBadges";
 import API from "../api/axios";
-import { realtimeSocket } from "../api/socket";
 import LogoutButton from "../component/logoutButton";
 import NavCountBadge from "../component/navCountBadge";
 import CollegeCatalog from "../component/collegeCatalog";
+import { confirmDialog } from "../component/confirmModal";
 import {
   ActivityPlanIcon,
   AnnualReportIcon,
@@ -11,6 +13,7 @@ import {
 import OrganizationDocumentWorkspace from "../component/organization-main/organizationDocumentWorkspace";
 import AdminResolutionWorkspace from "../component/organization-main/adminResolutionWorkspace";
 import AcademicPeriodSettings from "../component/organization-main/AcademicPeriodSettings";
+import SignatoryStatusCard from "../component/organization-main/signatoryStatusText";
 import {
   getEffectiveAcademicPeriod,
   formatAcademicPeriod,
@@ -31,6 +34,22 @@ const BuildingIcon = ({ className = "w-5 h-5" }) => (
       strokeLinejoin="round"
       strokeWidth="2"
       d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5m0 0h4m-4 0V11m0 0h4m-4 0H7m4 0v10m4-10v10"
+    />
+  </svg>
+);
+
+const OverviewIcon = ({ className = "w-5 h-5" }) => (
+  <svg
+    className={className}
+    fill="none"
+    stroke="currentColor"
+    viewBox="0 0 24 24"
+  >
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2"
+      d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm0 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10-10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zm0 10a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z"
     />
   </svg>
 );
@@ -83,22 +102,6 @@ const ShieldCheckIcon = ({ className = "w-5 h-5" }) => (
   </svg>
 );
 
-const ChevronDownIcon = ({ className = "w-4 h-4" }) => (
-  <svg
-    className={className}
-    fill="none"
-    stroke="currentColor"
-    viewBox="0 0 24 24"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2.5"
-      d="M19 9l-7 7-7-7"
-    />
-  </svg>
-);
-
 const GraduationCapIcon = ({ className = "w-5 h-5" }) => (
   <svg
     className={className}
@@ -145,13 +148,12 @@ const UserGroupIcon = ({ className = "w-5 h-5" }) => (
 
 export default function AdminDashboard() {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState("organizations");
+  const [activeTab, setActiveTab] = useState("overview");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [organizations, setOrganizations] = useState([]);
   const [colleges, setColleges] = useState([]);
   const [editingOrg, setEditingOrg] = useState(null);
-  const [expandedColleges, setExpandedColleges] = useState({});
   const [academicPeriod, setAcademicPeriod] = useState(() =>
     getEffectiveAcademicPeriod(null),
   );
@@ -168,35 +170,38 @@ export default function AdminDashboard() {
   const [isDirectorSubmitting, setIsDirectorSubmitting] = useState(false);
   const [directorForm, setDirectorForm] = useState({ name: "", email: "" });
 
-  // Resolutions awaiting OVPSAS final approval drive the nav badge. The
-  // badge clears as resolutions are adopted or rejected.
-  const [pendingOvpsasCount, setPendingOvpsasCount] = useState(0);
-  const refreshPendingOvpsas = useCallback(async () => {
+  // New-entry notification badges for the resolution and organization
+  // document tabs. Old backlog items do not keep the badge lit.
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "resolutions") markNotificationsSeen("resolutions");
+    if (tab === "annual-report") markNotificationsSeen("annualReport");
+    if (tab === "activity-plan") markNotificationsSeen("activityPlan");
+  };
+
+  const refreshOrganizations = useCallback(async () => {
     try {
-      const response = await API.get("/resolutions", {
-        params: { status: "Pending OVPSAS Approval" },
-      });
-      const count = Number(
-        response?.count ?? response?.data?.length ?? 0,
-      );
-      setPendingOvpsasCount(Number.isFinite(count) ? count : 0);
+      const [organizationsData, collegesData, periodResponse] =
+        await Promise.all([
+          API.get("/organizations"),
+          API.get("/colleges"),
+          API.get("/organizations/academic-period"),
+        ]);
+      const directory = (
+        Array.isArray(organizationsData) ? organizationsData : []
+      ).filter((org) => org.organizationType !== "class");
+      setOrganizations(directory);
+      setColleges(Array.isArray(collegesData) ? collegesData : []);
+      setAcademicPeriod(periodResponse?.data || periodResponse);
     } catch {
-      // A badge must never break the dashboard; keep the last known count.
+      // A background refresh must not interrupt the current view.
     }
   }, []);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => refreshPendingOvpsas(), 0);
-    const handleDataUpdated = (payload) => {
-      if (!payload || payload.resource !== "resolutions") return;
-      refreshPendingOvpsas();
-    };
-    realtimeSocket.on("data-updated", handleDataUpdated);
-    return () => {
-      window.clearTimeout(timer);
-      realtimeSocket.off("data-updated", handleDataUpdated);
-    };
-  }, [refreshPendingOvpsas]);
+  useRealtimeRefresh(["organizations", "colleges"], refreshOrganizations);
 
   // Form state for creating or editing an organization
   const [newOrg, setNewOrg] = useState({
@@ -373,8 +378,16 @@ export default function AdminDashboard() {
   const handleToggleOrganization = async (org) => {
     const nextStatus = org.status === "Inactive" ? "Active" : "Inactive";
     const action = nextStatus === "Active" ? "activate" : "deactivate";
-    if (!window.confirm(`Are you sure you want to ${action} ${org.name}?`))
-      return;
+    const confirmed = await confirmDialog({
+      title:
+        nextStatus === "Active"
+          ? "Activate organization?"
+          : "Deactivate organization?",
+      message: `Are you sure you want to ${action} ${org.name}?`,
+      confirmLabel: nextStatus === "Active" ? "Activate" : "Deactivate",
+      tone: "warning",
+    });
+    if (!confirmed) return;
 
     try {
       const updatedOrg = await API.patch(`/organizations/${org._id}/status`, {
@@ -413,12 +426,13 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteOrganization = async (org) => {
-    if (
-      !window.confirm(
-        `Delete ${org.name}? This permanently removes its users, members, fees, payments, and resolutions.`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Delete organization?",
+      message: `Delete ${org.name}? This permanently removes its users, members, fees, payments, and resolutions.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
 
     try {
       await API.delete(`/organizations/${org._id}`);
@@ -445,7 +459,7 @@ export default function AdminDashboard() {
       setDirectorForm({ name: "", email: "" });
       showToast(
         saved.emailStatus === "failed"
-          ? "Director registered. Invite email failed — copy the setup link below."
+          ? "Director registered. Invite email failed. Copy the setup link below."
           : "Director registered and invite sent!",
         "success",
       );
@@ -457,12 +471,13 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteDirector = async (director) => {
-    if (
-      !window.confirm(
-        `Remove director ${director.name}? Their account will be deleted immediately.`,
-      )
-    )
-      return;
+    const confirmed = await confirmDialog({
+      title: "Remove director?",
+      message: `Remove director ${director.name}? Their account will be deleted immediately.`,
+      confirmLabel: "Remove",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await API.delete(`/organizations/directors/${director._id}`);
       setDirectors((prev) =>
@@ -474,163 +489,105 @@ export default function AdminDashboard() {
     }
   };
 
-  // Group the directory by college so suborganizations can be revealed per
-  // college with a single bottom toggle instead of cluttering the whole list.
-  const organizationGroups = useMemo(() => {
-    const byCollege = new Map();
-    organizations.forEach((org) => {
-      const college = org.college || "Unassigned College";
-      if (!byCollege.has(college)) byCollege.set(college, []);
-      byCollege.get(college).push(org);
-    });
+  const sortedOrganizations = [...organizations].sort((left, right) => {
+    const collegeCompare = String(left.college || "").localeCompare(
+      String(right.college || ""),
+    );
+    if (collegeCompare !== 0) return collegeCompare;
+    return String(left.name || "").localeCompare(String(right.name || ""));
+  });
 
-    return Array.from(byCollege.entries())
-      .map(([college, orgs]) => {
-        const parents = orgs
-          .filter((org) => !org.parentOrganization)
-          .sort((left, right) => left.name.localeCompare(right.name));
-        const parentIds = new Set(parents.map((org) => String(org._id)));
+  const renderOrganizationCard = (org) => {
+    const isChild = Boolean(org.parentOrganization);
+    const isClass = org.organizationType === "class";
+    const typeLabel = isClass
+      ? "CLASS"
+      : isChild
+        ? "SUBORGANIZATION"
+        : "PARENT";
+    const childLabel = isClass ? "Class" : "Suborganization";
 
-        const suborgsByParent = new Map();
-        const classesByParent = new Map();
-        const orphanSuborgs = [];
-        const orphanClasses = [];
-        const placeChild = (child, childrenByParent, orphans) => {
-          const parentId = String(
-            child.parentOrganization?._id || child.parentOrganization,
-          );
-          if (!parentIds.has(parentId)) {
-            orphans.push(child);
-            return;
-          }
-          if (!childrenByParent.has(parentId)) {
-            childrenByParent.set(parentId, []);
-          }
-          childrenByParent.get(parentId).push(child);
-        };
-        orgs
-          .filter((org) => org.parentOrganization)
-          .sort((left, right) => left.name.localeCompare(right.name))
-          .forEach((child) => {
-            if (child.organizationType === "class") {
-              placeChild(child, classesByParent, orphanClasses);
-            } else {
-              placeChild(child, suborgsByParent, orphanSuborgs);
-            }
-          });
-
-        const suborgCount = [...suborgsByParent.values()].reduce(
-          (total, list) => total + list.length,
-          orphanSuborgs.length,
-        );
-        const classCount = [...classesByParent.values()].reduce(
-          (total, list) => total + list.length,
-          orphanClasses.length,
-        );
-
-        return {
-          college,
-          parents,
-          suborgsByParent,
-          classesByParent,
-          orphanSuborgs,
-          orphanClasses,
-          suborgCount,
-          classCount,
-        };
-      })
-      .sort((left, right) => left.college.localeCompare(right.college));
-  }, [organizations]);
-
-  const toggleCollege = (college) =>
-    setExpandedColleges((current) => ({
-      ...current,
-      [college]: !current[college],
-    }));
-
-  const [expandedClassColleges, setExpandedClassColleges] = useState({});
-
-  const toggleClassCollege = (college) =>
-    setExpandedClassColleges((current) => ({
-      ...current,
-      [college]: !current[college],
-    }));
-
-  const renderOrganizationRow = (org, kind = "parent") => {
-    const isChild = kind !== "parent";
-    const childLabel =
-      kind === "class" ? "Class" : kind === "sub" ? "Suborganization" : "";
     return (
-    <div
-      key={org._id || org.id}
-      className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[#4A0E17]/[0.02] transition-colors ${isChild ? "pl-9 border-l-4 border-[#D4AF37]/50" : ""}`}
-    >
-      <div className="space-y-1.5 max-w-xl">
-        <div className="flex items-center gap-2.5">
-          <span className="text-sm font-bold text-[#4A0E17]">{org.name}</span>
-          <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-extrabold border border-slate-200 tracking-wide">
-            {isChild ? (kind === "class" ? "CLASS" : "SUBORGANIZATION") : "PARENT"}
-          </span>
-          <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#D4AF37]/15 text-[#7A610D] font-extrabold border border-[#D4AF37]/30 tracking-wide">
-            {org.acronym}
-          </span>
+      <article
+        key={org._id || org.id}
+        className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition-all hover:border-[#D4AF37]/50 hover:shadow-md"
+      >
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="text-sm font-bold text-[#4A0E17]"
+              title={org.name}
+            >
+              {org.name}
+            </span>
+            <span className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide text-slate-600">
+              {typeLabel}
+            </span>
+            <span className="rounded-full border border-[#D4AF37]/30 bg-[#D4AF37]/15 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide text-[#7A610D]">
+              {org.acronym || "ORG"}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-500">
+            {org.college || "Unassigned College"}
+            {isChild && (
+              <>
+                <span className="mx-1">•</span>
+                {childLabel} of{" "}
+                <span className="font-medium text-slate-700">
+                  {org.parentOrganization?.name || "its parent organization"}
+                </span>
+              </>
+            )}
+            <span className="mx-1">•</span>
+            President:{" "}
+            <span className="font-medium text-slate-700">
+              {org.president || "N/A"}
+            </span>
+          </p>
         </div>
-        <p className="text-xs text-slate-500 leading-relaxed">
-          {org.college} <br className="sm:hidden" />
-          {isChild && (
-            <>
-              <span className="mx-1">•</span>
-              {childLabel} of{" "}
-              <span className="text-slate-700 font-medium">
-                {org.parentOrganization?.name || "its parent organization"}
-              </span>{" "}
-              <br className="sm:hidden" />
-            </>
-          )}
-          <span className="mx-1">•</span>
-          President:{" "}
-          <span className="text-slate-700 font-medium">
-            {org.president || "N/A"}
-          </span>
-        </p>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-2 text-xs self-end sm:self-center justify-end">
-        <span
-          className={`px-3 py-1 rounded-full border font-bold text-[11px] flex items-center gap-1.5 ${
-            org.status === "Inactive"
-              ? "bg-slate-100 border-slate-200 text-slate-600"
-              : "bg-emerald-50 border-emerald-200 text-emerald-800"
-          }`}
-        >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
           <span
-            className={`w-1.5 h-1.5 rounded-full ${org.status === "Inactive" ? "bg-slate-400" : "bg-emerald-500 animate-pulse"}`}
-          />
-          {org.status || "Active"}
-        </span>
-        <button
-          type="button"
-          onClick={() => openEditModal(org)}
-          className="px-3 py-2 rounded-lg border border-[#4A0E17]/30 bg-white text-[#4A0E17] hover:bg-[#4A0E17]/5 transition-all cursor-pointer font-semibold"
-        >
-          Edit
-        </button>
-        <button
-          type="button"
-          onClick={() => handleToggleOrganization(org)}
-          className="px-3 py-2 rounded-lg border border-[#4A0E17]/30 bg-white text-[#4A0E17] hover:bg-[#4A0E17]/5 transition-all cursor-pointer font-semibold"
-        >
-          {org.status === "Inactive" ? "Activate" : "Deactivate"}
-        </button>
-        <button
-          type="button"
-          onClick={() => handleDeleteOrganization(org)}
-          className="px-3 py-2 rounded-lg border border-[#4A0E17]/30 bg-white text-[#4A0E17] hover:bg-[#4A0E17]/5 transition-all cursor-pointer font-semibold"
-        >
-          Delete
-        </button>
-      </div>
-    </div>
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${
+              org.status === "Inactive"
+                ? "border-slate-200 bg-slate-100 text-slate-600"
+                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                org.status === "Inactive"
+                  ? "bg-slate-400"
+                  : "bg-emerald-500 animate-pulse"
+              }`}
+            />
+            {org.status || "Active"}
+          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => openEditModal(org)}
+              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 font-semibold text-[#4A0E17] transition-all hover:bg-[#4A0E17]/5 cursor-pointer"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleOrganization(org)}
+              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 font-semibold text-[#4A0E17] transition-all hover:bg-[#4A0E17]/5 cursor-pointer"
+            >
+              {org.status === "Inactive" ? "Activate" : "Deactivate"}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteOrganization(org)}
+              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 font-semibold text-[#4A0E17] transition-all hover:bg-[#4A0E17]/5 cursor-pointer"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      </article>
     );
   };
 
@@ -659,6 +616,19 @@ export default function AdminDashboard() {
 
           <nav className="space-y-1.5 text-xs font-medium">
             <button
+              onClick={() => setActiveTab("overview")}
+              className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl border-l-4 border-transparent transition-all text-left cursor-pointer ${
+                activeTab === "overview"
+                  ? "bg-[#601520] text-[#D4AF37] border-[#D4AF37] shadow-md"
+                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              }`}
+            >
+              <OverviewIcon
+                className={`w-4 h-4 ${activeTab === "overview" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
+              />
+              <span>Overview</span>
+            </button>
+            <button
               onClick={() => setActiveTab("organizations")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl border-l-4 border-transparent transition-all text-left cursor-pointer ${
                 activeTab === "organizations"
@@ -685,7 +655,7 @@ export default function AdminDashboard() {
               <span>Colleges & Programs</span>
             </button>
             <button
-              onClick={() => setActiveTab("annual-report")}
+              onClick={() => selectTab("annual-report")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl border-l-4 border-transparent transition-all text-left cursor-pointer ${
                 activeTab === "annual-report"
                   ? "bg-[#601520] text-[#D4AF37] border-[#D4AF37] shadow-md"
@@ -696,9 +666,10 @@ export default function AdminDashboard() {
                 className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Accomplishment Report</span>
+              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
             <button
-              onClick={() => setActiveTab("activity-plan")}
+              onClick={() => selectTab("activity-plan")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl border-l-4 border-transparent transition-all text-left cursor-pointer ${
                 activeTab === "activity-plan"
                   ? "bg-[#601520] text-[#D4AF37] border-[#D4AF37] shadow-md"
@@ -709,9 +680,10 @@ export default function AdminDashboard() {
                 className={`w-4 h-4 ${activeTab === "activity-plan" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Organization Plan</span>
+              <NavCountBadge count={notificationCounts.activityPlan} />
             </button>
             <button
-              onClick={() => setActiveTab("resolutions")}
+              onClick={() => selectTab("resolutions")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-xl border-l-4 border-transparent transition-all text-left cursor-pointer ${
                 activeTab === "resolutions"
                   ? "bg-[#601520] text-[#D4AF37] border-[#D4AF37] shadow-md"
@@ -722,9 +694,7 @@ export default function AdminDashboard() {
                 className={`w-4 h-4 ${activeTab === "resolutions" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
               />
               <span>Resolutions</span>
-              {pendingOvpsasCount > 0 && (
-                <NavCountBadge count={pendingOvpsasCount} />
-              )}
+              <NavCountBadge count={notificationCounts.resolutions} />
             </button>
             <button
               onClick={() => setActiveTab("directors")}
@@ -766,7 +736,7 @@ export default function AdminDashboard() {
           <div className="flex items-center gap-2">
             <ShieldCheckIcon className="w-5 h-5 text-[#4A0E17]" />
             <span className="text-xs font-bold text-[#4A0E17] uppercase tracking-wider hidden sm:inline-block">
-              Marinduque State University — OVPSAS Dashboard
+              Marinduque State University · OVPSAS Dashboard
             </span>
           </div>
 
@@ -779,8 +749,14 @@ export default function AdminDashboard() {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={[
+            {
+              id: "overview",
+              label: "Overview",
+              shortLabel: "Overview",
+              icon: <OverviewIcon />,
+            },
             {
               id: "organizations",
               label: "Organizations",
@@ -797,19 +773,21 @@ export default function AdminDashboard() {
               label: "Accomplishment Report",
               shortLabel: "Accomp. Report",
               icon: <AnnualReportIcon />,
+              count: notificationCounts.annualReport,
             },
             {
               id: "activity-plan",
               label: "Organization Plan",
               shortLabel: "Org Plan",
               icon: <ActivityPlanIcon />,
+              count: notificationCounts.activityPlan,
             },
             {
               id: "resolutions",
               label: "Resolutions",
               shortLabel: "Resolutions",
               icon: <FileCheckIcon />,
-              count: pendingOvpsasCount > 0 ? pendingOvpsasCount : undefined,
+              count: notificationCounts.resolutions,
             },
             {
               id: "directors",
@@ -821,7 +799,77 @@ export default function AdminDashboard() {
         />
 
         <main className="p-4 pb-24 sm:p-6 sm:pb-24 md:p-8 md:pb-8 max-w-6xl w-full mx-auto space-y-8">
-          {activeTab === "colleges" ? (
+          {activeTab === "overview" ? (
+            <section className="space-y-6">
+              <div>
+                <h2 className="text-2xl font-extrabold text-[#4A0E17] tracking-tight">
+                  OVPSAS Overview
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Monitor recognized organizations, adviser assignments, and
+                  the resolution signatory chain.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Total Recognized
+                    </p>
+                    <h3 className="text-2xl font-black text-[#4A0E17] mt-1">
+                      {organizations.length}
+                    </h3>
+                  </div>
+                  <div className="p-3 bg-[#4A0E17]/5 rounded-xl text-[#4A0E17]">
+                    <BuildingIcon className="w-6 h-6" />
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Clearance Status
+                    </p>
+                    <h3 className="text-2xl font-black text-emerald-700 mt-1">
+                      Operational
+                    </h3>
+                  </div>
+                  <div className="p-3 bg-emerald-50 rounded-xl text-emerald-700">
+                    <FileCheckIcon className="w-6 h-6" />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={openAdviserModal}
+                  className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between w-full text-left transition-all hover:border-[#D4AF37]/50 hover:shadow-md cursor-pointer group"
+                >
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Advisers Assigned
+                    </p>
+                    <h3 className="text-2xl font-black text-[#8B6E10] mt-1">
+                      {advisers.length}
+                    </h3>
+                    <span className="text-[10px] font-semibold text-[#8B6E10]/70 group-hover:text-[#8B6E10]">
+                      View adviser accounts →
+                    </span>
+                  </div>
+                  <div className="p-3 bg-[#D4AF37]/15 rounded-xl text-[#8B6E10]">
+                    <UserGroupIcon className="w-6 h-6" />
+                  </div>
+                </button>
+              </div>
+
+              <SignatoryStatusCard currentStage="ovpsas" />
+
+              <AcademicPeriodSettings
+                organization={null}
+                onUpdated={setAcademicPeriod}
+              />
+            </section>
+          ) : activeTab === "colleges" ? (
             <CollegeCatalog />
           ) : activeTab === "annual-report" ? (
             <OrganizationDocumentWorkspace
@@ -840,7 +888,7 @@ export default function AdminDashboard() {
           ) : activeTab === "resolutions" ? (
             <AdminResolutionWorkspace
               colleges={colleges}
-              onReviewed={refreshPendingOvpsas}
+              onReviewed={() => markNotificationsSeen("resolutions")}
             />
           ) : activeTab === "directors" ? (
             <section className="space-y-6">
@@ -968,61 +1016,6 @@ export default function AdminDashboard() {
             </section>
           ) : (
             <>
-              <AcademicPeriodSettings
-                organization={null}
-                onUpdated={setAcademicPeriod}
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Total Recognized
-                    </p>
-                    <h3 className="text-2xl font-black text-[#4A0E17] mt-1">
-                      {organizations.length}
-                    </h3>
-                  </div>
-                  <div className="p-3 bg-[#4A0E17]/5 rounded-xl text-[#4A0E17]">
-                    <BuildingIcon className="w-6 h-6" />
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Clearance Status
-                    </p>
-                    <h3 className="text-2xl font-black text-emerald-700 mt-1">
-                      Operational
-                    </h3>
-                  </div>
-                  <div className="p-3 bg-emerald-50 rounded-xl text-emerald-700">
-                    <FileCheckIcon className="w-6 h-6" />
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={openAdviserModal}
-                  className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between w-full text-left transition-all hover:border-[#D4AF37]/50 hover:shadow-md cursor-pointer group"
-                >
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Advisers Assigned
-                    </p>
-                    <h3 className="text-2xl font-black text-[#8B6E10] mt-1">
-                      {advisers.length}
-                    </h3>
-                    <span className="text-[10px] font-semibold text-[#8B6E10]/70 group-hover:text-[#8B6E10]">
-                      View adviser accounts →
-                    </span>
-                  </div>
-                  <div className="p-3 bg-[#D4AF37]/15 rounded-xl text-[#8B6E10]">
-                    <UserGroupIcon className="w-6 h-6" />
-                  </div>
-                </button>
-              </div>
-
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
                 <div>
                   <h1 className="text-2xl font-extrabold text-[#4A0E17] tracking-tight">
@@ -1043,124 +1036,31 @@ export default function AdminDashboard() {
                 </button>
               </div>
 
-              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-                <div className="px-6 py-4 bg-[#4A0E17]/5 border-b border-slate-200/80 flex items-center justify-between text-xs font-bold text-[#4A0E17]">
-                  <span>Organization Directory</span>
-                  <span className="text-slate-400 font-normal">
-                    {organizationGroups.length} college
-                    {organizationGroups.length === 1 ? "" : "s"} · Showing{" "}
-                    {organizations.length} entry/entries
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-xs font-extrabold uppercase tracking-wide text-[#4A0E17]">
+                      Organization Directory
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      One card per recognized organization.
+                    </p>
+                  </div>
+                  <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[10px] font-bold text-slate-500">
+                    {sortedOrganizations.length} organization
+                    {sortedOrganizations.length === 1 ? "" : "s"}
                   </span>
                 </div>
 
-                {Array.isArray(organizations) && organizations.length > 0 ? (
-                  <div className="divide-y divide-slate-200">
-                    {organizationGroups.map((group) => {
-                      const isExpanded = Boolean(
-                        expandedColleges[group.college],
-                      );
-                      const isClassExpanded = Boolean(
-                        expandedClassColleges[group.college],
-                      );
-
-                      return (
-                        <div key={group.college}>
-                          <div className="px-6 py-3 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-extrabold uppercase tracking-wide text-[#4A0E17]">
-                              {group.college}
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-400">
-                              {group.parents.length} parent ·{" "}
-                              {group.suborgCount} suborganization
-                              {group.suborgCount === 1 ? "" : "s"} ·{" "}
-                              {group.classCount} class
-                              {group.classCount === 1 ? "" : "es"}
-                            </span>
-                          </div>
-
-                          <div className="divide-y divide-slate-100">
-                            {group.parents.map((parent) => (
-                              <div key={parent._id || parent.id}>
-                                {renderOrganizationRow(parent)}
-                                {isExpanded &&
-                                  (
-                                    group.suborgsByParent.get(
-                                      String(parent._id),
-                                    ) || []
-                                  ).map((suborg) =>
-                                    renderOrganizationRow(suborg, "sub"),
-                                  )}
-                                {isClassExpanded &&
-                                  (
-                                    group.classesByParent.get(
-                                      String(parent._id),
-                                    ) || []
-                                  ).map((classOrg) =>
-                                    renderOrganizationRow(classOrg, "class"),
-                                  )}
-                              </div>
-                            ))}
-
-                            {isExpanded &&
-                              group.orphanSuborgs.map((suborg) =>
-                                renderOrganizationRow(suborg, "sub"),
-                              )}
-
-                            {isClassExpanded &&
-                              group.orphanClasses.map((classOrg) =>
-                                renderOrganizationRow(classOrg, "class"),
-                              )}
-
-                            {!isExpanded &&
-                              !isClassExpanded &&
-                              group.parents.length === 0 && (
-                                <div className="px-6 py-5 text-center text-xs text-slate-400">
-                                  {group.suborgCount + group.classCount}{" "}
-                                  subgroup
-                                  {group.suborgCount + group.classCount === 1
-                                    ? ""
-                                    : "s"}{" "}
-                                  in this college
-                                </div>
-                              )}
-                          </div>
-
-                          {group.suborgCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => toggleCollege(group.college)}
-                              aria-expanded={isExpanded}
-                              className="w-full flex items-center justify-center gap-2 border-t border-[#D4AF37]/30 bg-[#D4AF37]/10 px-6 py-3 text-xs font-bold text-[#4A0E17] hover:bg-[#D4AF37]/20 transition-colors cursor-pointer"
-                            >
-                              <ChevronDownIcon
-                                className={`w-4 h-4 transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                              />
-                              {isExpanded ? "Hide" : "Show"} suborganizations
-                              ({group.suborgCount})
-                            </button>
-                          )}
-
-                          {group.classCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => toggleClassCollege(group.college)}
-                              aria-expanded={isClassExpanded}
-                              className="w-full flex items-center justify-center gap-2 border-t border-[#4A0E17]/20 bg-[#4A0E17]/5 px-6 py-3 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/10 transition-colors cursor-pointer"
-                            >
-                              <ChevronDownIcon
-                                className={`w-4 h-4 transition-transform ${isClassExpanded ? "rotate-180" : ""}`}
-                              />
-                              {isClassExpanded ? "Hide" : "Show"} classes (
-                              {group.classCount})
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
+                {sortedOrganizations.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                    {sortedOrganizations.map((org) =>
+                      renderOrganizationCard(org),
+                    )}
                   </div>
                 ) : (
-                  <div className="py-16 text-center text-xs text-slate-400 space-y-2">
-                    <BuildingIcon className="w-8 h-8 mx-auto text-slate-300" />
+                  <div className="space-y-2 rounded-2xl border border-dashed border-slate-200 bg-white py-16 text-center text-xs text-slate-400">
+                    <BuildingIcon className="mx-auto h-8 w-8 text-slate-300" />
                     <p className="font-medium">
                       No registered student organizations found.
                     </p>

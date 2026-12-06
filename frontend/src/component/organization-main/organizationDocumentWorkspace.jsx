@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { confirmDialog } from "../confirmModal";
 import {
   Check,
   Download,
@@ -146,6 +148,23 @@ export default function OrganizationDocumentWorkspace({
     documentType,
   ]);
 
+  const refreshDocuments = useCallback(async () => {
+    try {
+      const response = await API.get("/organization-documents", {
+        params: {
+          documentType,
+          academicPeriodKey,
+          ...(collegeFilter === "All" ? {} : { college: collegeFilter }),
+        },
+      });
+      setDocuments(Array.isArray(response.data) ? response.data : []);
+    } catch {
+      // A background refresh must not interrupt the current view.
+    }
+  }, [academicPeriodKey, collegeFilter, documentType]);
+
+  useRealtimeRefresh(["organization-documents"], refreshDocuments);
+
   useEffect(() => {
     const requestId = window.setTimeout(() => {
       loadDocuments();
@@ -209,9 +228,12 @@ export default function OrganizationDocumentWorkspace({
   };
 
   const handleDelete = async (item) => {
-    const confirmed = window.confirm(
-      `Delete “${item.title}” and all of its attachments?`,
-    );
+    const confirmed = await confirmDialog({
+      title: "Delete document?",
+      message: `Delete “${item.title}” and all of its attachments?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
     if (!confirmed) return;
 
     setDeletingId(item._id);
@@ -419,7 +441,7 @@ export default function OrganizationDocumentWorkspace({
                   <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="min-w-0 text-sm font-extrabold text-[#4A0E17]">
+                        <h3 className="min-w-0 text-sm font-extrabold text-[#4A0E17] capitalize">
                           {item.title}
                         </h3>
                         {reviewRole === "admin" && item.org && (

@@ -5,6 +5,12 @@ const mongoose = require("mongoose");
 const { createWorker } = require("tesseract.js");
 const Payment = require("../models/Payment");
 const { normalizeReferenceNumber } = require("../models/Payment");
+const { getMemberOrganizationIds } = require("../util/memberOrganizations");
+const {
+  parseFineIds,
+  getFineTotal,
+  findPayableFines,
+} = require("../util/attendanceFinePayments");
 
 const RECEIPT_DIRECTORY = path.join(process.cwd(), "uploads", "receipts");
 const OCR_TEXT_LIMIT = 20000;
@@ -156,6 +162,8 @@ const parseOptionalObjectId = (value) => {
 const uploadReceipt = async (req, res) => {
   const claimedAmount = Number(req.body?.claimedAmount);
   const event = parseOptionalObjectId(req.body?.event);
+  const fineIds = parseFineIds(req.body?.fineIds);
+  const isFinePayment = fineIds.length > 0;
 
   if (!Number.isFinite(claimedAmount) || claimedAmount <= 0) {
     return res.status(400).json({
@@ -169,6 +177,54 @@ const uploadReceipt = async (req, res) => {
       success: false,
       message: "Event must be a valid identifier when provided.",
     });
+  }
+
+  let finePayment = null;
+  if (isFinePayment) {
+    try {
+      const scopedOrganizationIds = await getMemberOrganizationIds(
+        req.user.organization,
+      );
+      const fines = await findPayableFines({
+        fineIds,
+        studentId: req.user._id,
+        organizationIds: scopedOrganizationIds,
+      });
+      if (fines.length !== fineIds.length) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "One or more selected attendance fines are already settled or do not belong to your membership.",
+        });
+      }
+      const fineTotal = getFineTotal(fines);
+      if (!(fineTotal > 0)) {
+        return res.status(400).json({
+          success: false,
+          message: "The selected attendance fines have no payable amount.",
+        });
+      }
+      const fineOrgIds = new Set(fines.map((fine) => String(fine.org)));
+      if (fineOrgIds.size !== 1) {
+        return res.status(400).json({
+          success: false,
+          message: "Select attendance fines from one organization at a time.",
+        });
+      }
+      if (Math.abs(fineTotal - claimedAmount) >= 0.01) {
+        return res.status(422).json({
+          success: false,
+          message: `The receipt amount must match the selected attendance fines total of PHP ${fineTotal.toFixed(2)}.`,
+        });
+      }
+      finePayment = { fines, fineTotal, organizationId: fines[0].org };
+    } catch (error) {
+      console.error("Attendance fine receipt validation failed:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Unable to validate the selected attendance fines.",
+      });
+    }
   }
 
   let receiptImageUrl;
@@ -211,13 +267,21 @@ const uploadReceipt = async (req, res) => {
         "We found the reference number, but could not read the paid amount. Upload a clearer receipt showing the Amount Paid.";
     } else if (!amountMatched) {
       status = "REJECTED";
-      failureReason = `Receipt amount PHP ${extractedAmount.toFixed(2)} does not match the amount due PHP ${claimedAmount.toFixed(2)}.`;
+      failureReason = isFinePayment
+        ? `Receipt amount PHP ${extractedAmount.toFixed(2)} does not match the fines total PHP ${claimedAmount.toFixed(2)}. Attendance fines must be paid in full.`
+        : `Receipt amount PHP ${extractedAmount.toFixed(2)} does not match the amount due PHP ${claimedAmount.toFixed(2)}.`;
     } else if (referenceNumber) {
-      const duplicate = await Payment.exists({ referenceNumber });
+      const duplicate = await Payment.exists({
+        referenceNumber,
+        ...(req.body?.parseOnly === "true" ? { status: "VERIFIED" } : {}),
+      });
       if (duplicate) {
         status = "REJECTED";
         failureReason =
           "This GCash reference number has already been submitted.";
+      } else if (isFinePayment) {
+        status = "PENDING_MANUAL_REVIEW";
+        failureReason = "";
       } else {
         status = "VERIFIED";
         failureReason = "";
@@ -232,7 +296,30 @@ const uploadReceipt = async (req, res) => {
         extractedAmount: extractedAmount ?? null,
         amountDue: claimedAmount,
         amountMatched,
+        finesTotal: finePayment?.fineTotal ?? null,
       };
+
+      if (isFinePayment) {
+        if (status === "REJECTED") {
+          return res.status(422).json({
+            success: false,
+            message: failureReason,
+            status: "REJECTED",
+            referenceNumber: referenceNumber || null,
+            data: parsedData,
+          });
+        }
+        return res.status(200).json({
+          success: true,
+          message:
+            status === "VERIFIED"
+              ? "Receipt validated. Submit it for Treasurer verification."
+              : "Receipt parsed. Submit it for Treasurer verification.",
+          status,
+          referenceNumber: referenceNumber || null,
+          data: parsedData,
+        });
+      }
 
       return res.status(status === "VERIFIED" ? 200 : 422).json({
         success: status === "VERIFIED",
@@ -256,9 +343,19 @@ const uploadReceipt = async (req, res) => {
       ocrRawText: ocrRawText.slice(0, OCR_TEXT_LIMIT),
       status,
       failureReason,
-      organization: req.user.organization || undefined,
+      organization: isFinePayment
+        ? finePayment?.organizationId
+        : req.user.organization || undefined,
       verificationMethod: "OCR",
       verifiedAt: status === "VERIFIED" ? new Date() : undefined,
+      ...(isFinePayment
+        ? {
+            fineAllocations: finePayment.fines.map((fine) => ({
+              fine: fine._id,
+              amount: Number(fine.amount || 0),
+            })),
+          }
+        : {}),
     };
 
     let payment;
@@ -282,7 +379,7 @@ const uploadReceipt = async (req, res) => {
           ? "Receipt verified successfully."
           : payment.status === "REJECTED"
             ? "Receipt rejected because its reference number was already used."
-            : "Receipt submitted for Treasurer manual review.",
+            : "Receipt submitted for Treasurer verification.",
       status: payment.status,
       referenceNumber: referenceNumber || null,
       data: payment,

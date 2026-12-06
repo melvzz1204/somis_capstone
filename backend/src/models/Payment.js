@@ -154,6 +154,40 @@ const paymentSchema = new mongoose.Schema(
       ref: "Fee",
       index: true,
     },
+    // A single GCash transfer can cover several dues collections. The payment
+    // keeps one reference for treasurer verification, while each allocation
+    // tells the fee reporting which collection received which amount.
+    feeAllocations: [
+      {
+        _id: false,
+        fee: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Fee",
+          index: true,
+        },
+        amount: {
+          type: Number,
+          min: [0, "Allocated amount cannot be negative"],
+        },
+      },
+    ],
+    // Attendance fines are separate from dues collections. A single GCash or
+    // cash payment can settle one or more fines, so the allocation list keeps
+    // each fine's amount auditable without inventing a fee drive.
+    fineAllocations: [
+      {
+        _id: false,
+        fine: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "AttendanceFine",
+          index: true,
+        },
+        amount: {
+          type: Number,
+          min: [0, "Allocated amount cannot be negative"],
+        },
+      },
+    ],
     verificationMethod: {
       type: String,
       enum: [...VERIFICATION_METHODS, "OCR"],
@@ -225,6 +259,8 @@ paymentSchema.index({
 });
 paymentSchema.index({ student: 1, createdAt: -1 });
 paymentSchema.index({ member: 1, createdAt: -1 });
+paymentSchema.index({ "feeAllocations.fee": 1 });
+paymentSchema.index({ "fineAllocations.fine": 1 });
 
 const Payment = mongoose.model("Payment", paymentSchema);
 

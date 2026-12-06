@@ -48,5 +48,15 @@ export function useUnreadMeetings() {
     [refresh],
   );
 
-  return { unreadCount, refresh, markViewed };
+  const markAllViewed = useCallback(async () => {
+    try {
+      await API.patch("/meetings/view-all");
+    } catch {
+      // Keep the last known badge if the bulk update fails.
+    } finally {
+      refresh();
+    }
+  }, [refresh]);
+
+  return { unreadCount, refresh, markViewed, markAllViewed };
 }

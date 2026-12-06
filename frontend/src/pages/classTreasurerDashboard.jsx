@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
 import LogoutButton from "../component/logoutButton";
 import MobileTabBar from "../component/mobileTabBar";
 import OrganizationMembers from "../component/organization-main/organizationMembers";
 import ClassCollectionWorkspace from "../component/organization-main/classCollectionWorkspace";
+import TreasurerPaymentAudit from "../component/organization-main/TreasurerPaymentAudit";
 
 const DashboardIcon = ({ className = "w-4 h-4" }) => (
   <svg
@@ -126,6 +128,18 @@ export default function ClassTreasurerDashboard() {
     };
   }, [user]);
 
+  const refreshRoster = useCallback(async () => {
+    try {
+      const response = await API.get("/orgmembers");
+      const list = Array.isArray(response) ? response : response?.data || [];
+      setRoster(list);
+    } catch {
+      // A background refresh must not interrupt the current view.
+    }
+  }, []);
+
+  useRealtimeRefresh(["orgmembers", "organizations"], refreshRoster);
+
   if (!user) return null;
 
   const organization =
@@ -151,6 +165,12 @@ export default function ClassTreasurerDashboard() {
       label: "Class Roster",
       shortLabel: "Roster",
       icon: <UserGroupIcon />,
+    },
+    {
+      id: "fines",
+      label: "Attendance Fines",
+      shortLabel: "Fines",
+      icon: <WalletIcon className="w-4 h-4" />,
     },
   ];
 
@@ -252,7 +272,11 @@ export default function ClassTreasurerDashboard() {
           label="Class treasurer navigation"
         />
 
-        <main className="p-4 pb-24 sm:p-6 sm:pb-24 md:p-8 md:pb-8 max-w-6xl w-full mx-auto space-y-6">
+        <main
+          className={`p-4 pb-24 sm:p-6 sm:pb-24 md:p-8 md:pb-8 w-full mx-auto space-y-6 ${
+            activeTab === "fines" ? "max-w-[88rem]" : "max-w-6xl"
+          }`}
+        >
           {notice && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-xs font-semibold text-amber-800">
               {notice}
@@ -323,6 +347,12 @@ export default function ClassTreasurerDashboard() {
                 org={organization}
                 view="members"
               />
+            </div>
+          )}
+
+          {activeTab === "fines" && (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
+              <TreasurerPaymentAudit />
             </div>
           )}
         </main>

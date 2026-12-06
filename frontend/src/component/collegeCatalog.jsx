@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import API from "../api/axios";
 import { useToast } from "../util/toastContext";
+import { confirmDialog } from "./confirmModal";
 
 const PlusIcon = ({ className = "w-4 h-4" }) => (
   <svg
@@ -83,13 +84,13 @@ export default function CollegeCatalog() {
   };
 
   const handleDeleteCollege = async (college) => {
-    if (
-      !window.confirm(
-        `Delete ${college.name} and all of its registered programs?`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmDialog({
+      title: "Delete college?",
+      message: `Delete ${college.name} and all of its registered programs?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
 
     setPendingAction(`college-${college._id}`);
     try {
@@ -132,7 +133,13 @@ export default function CollegeCatalog() {
   };
 
   const handleDeleteProgram = async (college, program) => {
-    if (!window.confirm(`Delete ${program.name}?`)) return;
+    const confirmed = await confirmDialog({
+      title: "Delete program?",
+      message: `Delete ${program.name}?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
 
     setPendingAction(`program-${program._id}`);
     try {

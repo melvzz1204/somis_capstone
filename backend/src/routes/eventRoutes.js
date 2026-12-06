@@ -13,6 +13,9 @@ const {
   markManualAttendance,
   getMyAttendance,
   getMyAttendanceFines,
+  listOrganizationAttendanceFines,
+  waiveAttendanceFine,
+  unwaiveAttendanceFine,
   getEventAttendance,
   joinEvent,
 } = require("../controllers/eventController");
@@ -44,6 +47,24 @@ router.get(
   protect,
   authorize("student", "org_admin", "secretary", "treasurer", "pio"),
   getMyAttendanceFines,
+);
+router.get(
+  "/attendance/fines",
+  protect,
+  authorize("treasurer", "secretary"),
+  listOrganizationAttendanceFines,
+);
+router.patch(
+  "/attendance/fines/:id/waive",
+  protect,
+  authorize("secretary"),
+  waiveAttendanceFine,
+);
+router.patch(
+  "/attendance/fines/:id/unwaive",
+  protect,
+  authorize("secretary"),
+  unwaiveAttendanceFine,
 );
 router.post(
   "/:id/join",

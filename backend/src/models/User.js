@@ -50,6 +50,15 @@ const userSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Organization",
     },
+    // Per-tab "new since last seen" timestamps for notification badges. A
+    // missing value is treated as "now" so old backlog items do not notify a
+    // user who has never opened the tab.
+    notificationSeenAt: {
+      resolutions: { type: Date, default: null },
+      dues: { type: Date, default: null },
+      annualReport: { type: Date, default: null },
+      activityPlan: { type: Date, default: null },
+    },
     setupToken: {
       type: String,
     },

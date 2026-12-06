@@ -77,10 +77,113 @@ const academicYearKey = (value) =>
     ?.slice(0, 2)
     .join("-") || "";
 
+const academicYearForDate = (value) => {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return "";
+  const month = date.getMonth() + 1;
+  const year = date.getFullYear();
+  if (month >= 8) return `${year}-${year + 1}`;
+  if (month <= 5) return `${year - 1}-${year}`;
+  return `${year}-${year + 1}`;
+};
+
+const isFineInAcademicYear = (fine, requestedYear) => {
+  if (!requestedYear) return true;
+  const storedYear = academicYearKey(fine?.academicYear);
+  if (storedYear) return storedYear === requestedYear;
+  return (
+    academicYearForDate(fine?.event?.startDateTime || fine?.createdAt) ===
+    requestedYear
+  );
+};
+
+const getAttendanceFineRequirement = (
+  requirement,
+  attendanceFines,
+  payments,
+  academicYear,
+) => {
+  const requestedYear = academicYearKey(academicYear);
+  const relevantFines = attendanceFines.filter((fine) =>
+    isFineInAcademicYear(fine, requestedYear),
+  );
+
+  const pendingFineIds = new Set();
+  payments.forEach((payment) => {
+    if (payment?.status !== "PENDING_MANUAL_REVIEW") return;
+    (payment.fineAllocations || []).forEach((allocation) => {
+      const fineId = String(allocation?.fine?._id || allocation?.fine || "");
+      if (fineId) pendingFineIds.add(fineId);
+    });
+  });
+
+  const paidFines = relevantFines.filter((fine) => fine.status === "PAID");
+  const waivedFines = relevantFines.filter((fine) => fine.status === "WAIVED");
+  const unpaidFines = relevantFines.filter(
+    (fine) => fine.status !== "PAID" && fine.status !== "WAIVED",
+  );
+  const pendingFines = unpaidFines.filter((fine) =>
+    pendingFineIds.has(String(fine._id)),
+  );
+  const remainingUnpaidFines = unpaidFines.filter(
+    (fine) => !pendingFineIds.has(String(fine._id)),
+  );
+
+  const sumAmount = (fines) =>
+    fines.reduce((total, fine) => total + Number(fine.amount || 0), 0);
+  const amountDue = sumAmount(unpaidFines);
+
+  let status;
+  let isSatisfied;
+  if (relevantFines.length === 0) {
+    status = "Exempted";
+    isSatisfied = true;
+  } else if (remainingUnpaidFines.length > 0) {
+    status = "Unpaid";
+    isSatisfied = false;
+  } else if (pendingFines.length > 0) {
+    status = "For review";
+    isSatisfied = false;
+  } else if (paidFines.length === 0) {
+    status = "Exempted";
+    isSatisfied = true;
+  } else {
+    status = "Paid";
+    isSatisfied = true;
+  }
+
+  return {
+    ...requirement,
+    fee: null,
+    fees: [],
+    payment: null,
+    status,
+    isSatisfied,
+    attendanceFines: relevantFines,
+    amountDue,
+    paidAmount: sumAmount(paidFines),
+    waivedAmount: sumAmount(waivedFines),
+    pendingCount: pendingFines.length,
+    unpaidCount: remainingUnpaidFines.length,
+    paidCount: paidFines.length,
+    waivedCount: waivedFines.length,
+  };
+};
+
 const feeIdFor = (fee) => String(fee?._id || "");
 
-const paymentFeeIdFor = (payment) =>
-  String(payment?.fee?._id || payment?.fee || "");
+const paymentFeeIdsFor = (payment) => {
+  const allocations = Array.isArray(payment?.feeAllocations)
+    ? payment.feeAllocations
+    : [];
+  if (allocations.length) {
+    return allocations
+      .map((allocation) => String(allocation?.fee?._id || allocation?.fee || ""))
+      .filter(Boolean);
+  }
+  const feeId = String(payment?.fee?._id || payment?.fee || "");
+  return feeId ? [feeId] : [];
+};
 
 const isMatchingFee = (requirement, fee) => {
   const category = String(fee?.category || "")
@@ -111,6 +214,7 @@ export function getClearanceRequirements(
   payments = [],
   academicYear = CLEARANCE_ACADEMIC_YEAR,
   organization = null,
+  attendanceFines = null,
 ) {
   const requestedYear = academicYearKey(academicYear);
   const eligibleFees = fees.filter(
@@ -118,6 +222,22 @@ export function getClearanceRequirements(
   );
 
   return getOrganizationRequirements(organization).map((requirement) => {
+    // Attendance fines are event penalties, not dues collections. When the
+    // caller supplies fine records, they are the authoritative source for this
+    // requirement. A null value keeps the legacy fee-drive behavior for older
+    // callers.
+    if (
+      requirement.id === "attendance-fines" &&
+      Array.isArray(attendanceFines)
+    ) {
+      return getAttendanceFineRequirement(
+        requirement,
+        attendanceFines,
+        payments,
+        academicYear,
+      );
+    }
+
     const matchingFees = eligibleFees.filter((candidate) =>
       isMatchingFee(requirement, candidate),
     );
@@ -150,8 +270,8 @@ export function getClearanceRequirements(
     }
 
     const paymentStates = applicableFees.map((fee) => {
-      const feePayments = payments.filter(
-        (payment) => paymentFeeIdFor(payment) === feeIdFor(fee),
+      const feePayments = payments.filter((payment) =>
+        paymentFeeIdsFor(payment).includes(feeIdFor(fee)),
       );
 
       return {
@@ -217,12 +337,14 @@ export function getClearanceSummary(
   fees = [],
   payments = [],
   academicYear = CLEARANCE_ACADEMIC_YEAR,
+  attendanceFines = null,
 ) {
   const requirements = getClearanceRequirements(
     fees,
     payments,
     academicYear,
     organization,
+    attendanceFines,
   );
   const satisfiedCount = requirements.filter(
     (requirement) => requirement.isSatisfied,

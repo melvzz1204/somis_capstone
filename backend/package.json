@@ -5,7 +5,13 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "backfill:parent-fees": "node scripts/backfillParentFeeTargets.js",
+    "backfill:fee-targets": "node scripts/backfillFeeTargetMembers.js",
+    "dummy:fee-paid": "node scripts/markFeeFullyPaid.js",
+    "dummy:fee-paid:clear": "node scripts/clearDummyFeePayments.js",
+    "dummy:collection-resolutions": "node scripts/createTestCollectionResolutions.js",
+    "dummy:income-cleanup": "node scripts/deleteIncomeTransactions.js"
   },
   "keywords": [],
   "author": "",

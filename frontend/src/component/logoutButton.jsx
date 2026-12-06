@@ -1,6 +1,5 @@
-import { useState } from "react";
-import { createPortal } from "react-dom";
 import { useLogout } from "../util/useLogout"; // Adjust path if needed
+import { confirmDialog } from "./confirmModal";
 
 // Inline Logout SVG Icon
 const LogoutIcon = ({ className = "w-4 h-4" }) => (
@@ -32,14 +31,21 @@ export default function LogoutButton({
   className = "",
 }) {
   const logout = useLogout();
-  const [isOpen, setIsOpen] = useState(false);
 
-  const handleLogoutClick = () => {
-    if (showConfirmModal) {
-      setIsOpen(true);
-    } else {
+  const handleLogoutClick = async () => {
+    if (!showConfirmModal) {
       logout();
+      return;
     }
+    const confirmed = await confirmDialog({
+      title: "Sign out?",
+      message:
+        "Are you sure you want to end your session? You will need to log back in to access your dashboard.",
+      confirmLabel: "Sign out",
+      cancelLabel: "Stay signed in",
+      tone: "warning",
+    });
+    if (confirmed) logout();
   };
 
   const renderTrigger = () => {
@@ -108,59 +114,5 @@ export default function LogoutButton({
     }
   };
 
-  return (
-    <>
-      {renderTrigger()}
-
-      {/* CONFIRMATION MODAL — portaled to body so it always sits above
-          sticky headers, sidebars, and tab bars regardless of parent
-          stacking contexts. */}
-      {isOpen &&
-        createPortal(
-          <div
-            className="modal-backdrop modal-backdrop-front"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="logout-dialog-title"
-          >
-          <div className="modal-panel max-w-sm p-5 sm:p-6 space-y-4 text-center">
-            <div className="w-12 h-12 bg-rose-100 border border-rose-200 text-rose-700 rounded-2xl flex items-center justify-center mx-auto shadow-xs">
-              <LogoutIcon className="w-6 h-6" />
-            </div>
-
-            <div className="space-y-1">
-              <h3
-                id="logout-dialog-title"
-                className="text-base font-extrabold text-[#4A0E17]"
-              >
-                Are you sure you want to logout?
-              </h3>
-              <p className="text-xs text-slate-500 font-medium leading-relaxed">
-                Are you sure you want to end your session? You will need to log
-                back in to access your dashboard.
-              </p>
-            </div>
-
-            <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                className="w-full sm:w-1/2 px-4 py-2.5 border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold rounded-xl transition-colors cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                onClick={logout}
-                className="w-full sm:w-1/2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer"
-              >
-                Yes
-              </button>
-            </div>
-          </div>
-          </div>,
-          document.body,
-        )}
-    </>
-  );
+  return renderTrigger();
 }

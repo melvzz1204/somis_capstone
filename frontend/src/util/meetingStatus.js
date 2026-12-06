@@ -11,6 +11,8 @@ const SOON_THRESHOLD_MS = 24 * 60 * 60 * 1000;
  * that are upcoming or currently ongoing stay in the upcoming tab.
  */
 const getMeetingStatus = (meeting, now = Date.now()) => {
+  // A meeting the president ended early is Past even before its scheduled end.
+  if (meeting?.endedAt) return PAST;
   const end = new Date(meeting?.endDateTime).getTime();
 
   if (Number.isNaN(end) || end >= now) return UPCOMING;
@@ -41,7 +43,7 @@ const partitionMeetingsByStatus = (meetings, now = Date.now()) => {
  * meetings tab. Returns null when there is nothing worth announcing.
  */
 const getUpcomingMeetingNotice = (meeting, now = Date.now()) => {
-  if (!meeting) return null;
+  if (!meeting || meeting.endedAt) return null;
 
   const start = new Date(meeting.startDateTime).getTime();
   const end = new Date(meeting.endDateTime).getTime();

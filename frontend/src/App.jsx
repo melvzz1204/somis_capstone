@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { realtimeSocket } from "./api/socket";
+import ConfirmProvider from "./component/confirmModal";
 import LandingPage from "./pages/landingPage.jsx";
 import TermsModal from "./component/termsModal.jsx";
 import RouteFallback from "./component/routeFallback.jsx";
@@ -39,40 +40,42 @@ function App() {
   }, []);
 
   return (
-    <BrowserRouter>
-      <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/admin-dashboard" element={<AdminDashboard />} />
-          <Route path="/student-dashboard" element={<StudentPage />} />
-          <Route path="/setup-account" element={<SetUpAccount />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
-          <Route path="/org-dashboard" element={<OrgDashboard />} />
-          <Route path="/suborg-dashboard" element={<SuborgDashboard />} />
-          <Route path="/org-secretary" element={<OrgSecretaryPage />} />
-          <Route path="/org-treasurer" element={<OrgTreasurerPage />} />
-          <Route path="/org-pio" element={<OrgPioPage />} />
-          <Route path="/adviser-dashboard" element={<AdviserDashboard />} />
-          <Route
-            path="/__clearance-preview"
-            element={<ClearanceVisualHarness />}
-          />
-          <Route
-            path="/dean-dashboard"
-            element={<AdviserDashboard portalRole="dean" />}
-          />
-          <Route path="/director-dashboard" element={<DirectorDashboard />} />
-          <Route path="/class-dashboard" element={<ClassDashboard />} />
-          <Route
-            path="/class-treasurer-dashboard"
-            element={<ClassTreasurerDashboard />}
-          />
-          <Route path="/login" element={<Navigate to="/" replace />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
-      <TermsModal />
-    </BrowserRouter>
+    <ConfirmProvider>
+      <BrowserRouter>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/admin-dashboard" element={<AdminDashboard />} />
+            <Route path="/student-dashboard" element={<StudentPage />} />
+            <Route path="/setup-account" element={<SetUpAccount />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/org-dashboard" element={<OrgDashboard />} />
+            <Route path="/suborg-dashboard" element={<SuborgDashboard />} />
+            <Route path="/org-secretary" element={<OrgSecretaryPage />} />
+            <Route path="/org-treasurer" element={<OrgTreasurerPage />} />
+            <Route path="/org-pio" element={<OrgPioPage />} />
+            <Route path="/adviser-dashboard" element={<AdviserDashboard />} />
+            <Route
+              path="/__clearance-preview"
+              element={<ClearanceVisualHarness />}
+            />
+            <Route
+              path="/dean-dashboard"
+              element={<AdviserDashboard portalRole="dean" />}
+            />
+            <Route path="/director-dashboard" element={<DirectorDashboard />} />
+            <Route path="/class-dashboard" element={<ClassDashboard />} />
+            <Route
+              path="/class-treasurer-dashboard"
+              element={<ClassTreasurerDashboard />}
+            />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+        <TermsModal />
+      </BrowserRouter>
+    </ConfirmProvider>
   );
 }
 

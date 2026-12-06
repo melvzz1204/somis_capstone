@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
 import ResolutionReview from "../component/organization-main/resolutionReview";
+import { SignatoryStatusText } from "../component/organization-main/signatoryStatusText";
 import LogoutButton from "../component/logoutButton";
 import NavCountBadge from "../component/navCountBadge";
 import MobileTabBar from "../component/mobileTabBar";
+import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
+import { useNotificationBadges } from "../util/useNotificationBadges";
 
 const DashboardIcon = ({ className = "w-4 h-4" }) => (
   <svg
@@ -64,6 +67,24 @@ export default function DirectorDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [resolutionActionId, setResolutionActionId] = useState("");
   const [notice, setNotice] = useState("");
+  const { counts: notificationCounts, markSeen: markNotificationsSeen } =
+    useNotificationBadges();
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    if (tab === "resolutions") markNotificationsSeen("resolutions");
+  };
+
+  const refreshResolutions = useCallback(async () => {
+    try {
+      const response = await API.get("/resolutions");
+      setResolutions(Array.isArray(response.data) ? response.data : []);
+    } catch {
+      // A background refresh must not interrupt the current view.
+    }
+  }, []);
+
+  useRealtimeRefresh(["resolutions"], refreshResolutions);
 
   useEffect(() => {
     let mounted = true;
@@ -132,7 +153,7 @@ export default function DirectorDashboard() {
       label: "Resolution Review",
       shortLabel: "Resolutions",
       icon: <FileCheckIcon />,
-      count: pendingResolutionCount,
+      count: notificationCounts.resolutions,
     },
   ];
 
@@ -162,7 +183,7 @@ export default function DirectorDashboard() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                   activeTab === item.id
                     ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
@@ -180,8 +201,8 @@ export default function DirectorDashboard() {
                 </span>
                 <span className="flex flex-1 items-center gap-2">
                   {item.label}
-                  {item.id === "resolutions" && (
-                    <NavCountBadge count={pendingResolutionCount} />
+                  {item.count !== undefined && (
+                    <NavCountBadge count={item.count} />
                   )}
                 </span>
               </button>
@@ -234,7 +255,7 @@ export default function DirectorDashboard() {
 
         <MobileTabBar
           activeItem={activeTab}
-          onChange={setActiveTab}
+          onChange={selectTab}
           items={navItems}
           label="Director portal navigation"
         />
@@ -278,9 +299,7 @@ export default function DirectorDashboard() {
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Signatory Status
                   </p>
-                  <p className="text-sm font-bold text-[#4A0E17]">
-                    President + Adviser + Dean + Director
-                  </p>
+                  <SignatoryStatusText currentStage="director" />
                 </div>
               </div>
               <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">

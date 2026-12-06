@@ -6,10 +6,12 @@ const {
   deleteMeeting,
   getUnreadCount,
   markMeetingViewed,
+  markAllMeetingsViewed,
   joinMeeting,
   leaveMeeting,
   getAttendance,
   saveAttendance,
+  endMeeting,
 } = require("../controllers/meetingController");
 const { protect, authorize } = require("../middleware/authMiddileware");
 
@@ -23,6 +25,7 @@ router
 // Notification endpoints (declared before "/:id" so "unread-count" is not
 // mistaken for a meeting id).
 router.get("/unread-count", protect, getUnreadCount);
+router.patch("/view-all", protect, markAllMeetingsViewed);
 router.patch("/:id/view", protect, markMeetingViewed);
 
 // Self RSVP (any member who can see the meeting).
@@ -34,6 +37,14 @@ router
   .route("/:id/attendance")
   .get(protect, authorize("org_admin", "admin"), getAttendance)
   .put(protect, authorize("org_admin", "admin"), saveAttendance);
+
+// End a meeting early so it moves to Past and stops accepting RSVPs.
+router.patch(
+  "/:id/end",
+  protect,
+  authorize("org_admin", "admin"),
+  endMeeting,
+);
 
 router
   .route("/:id")

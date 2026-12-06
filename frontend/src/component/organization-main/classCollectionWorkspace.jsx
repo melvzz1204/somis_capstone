@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import DueDateNotice from "./dueDateNotice";
+import { getPaymentFeeAllocations } from "../../util/paymentAllocations";
 
 const formatCurrency = (amount) =>
   new Intl.NumberFormat("en-PH", {
@@ -120,6 +123,8 @@ export default function ClassCollectionWorkspace() {
     }
   }, []);
 
+  useRealtimeRefresh(["fees", "payments", "orgmembers"], loadAll);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
@@ -136,11 +141,14 @@ export default function ClassCollectionWorkspace() {
       let received = 0;
       const paidMembers = new Set();
       payments.forEach((payment) => {
-        if (String(payment.fee?._id || payment.fee) !== feeId) return;
         if (!["PENDING_MANUAL_REVIEW", "VERIFIED"].includes(payment.status)) {
           return;
         }
-        received += Number(payment.claimedAmount || 0);
+        const allocation = getPaymentFeeAllocations(payment).find(
+          (item) => String(item.fee) === feeId,
+        );
+        if (!allocation) return;
+        received += Number(allocation.amount || 0);
         paidMembers.add(String(payment.member?._id || payment.member));
       });
       const target = Number(fee.amount || 0) * roster.length;
@@ -160,7 +168,15 @@ export default function ClassCollectionWorkspace() {
   const paymentsForFee = useMemo(() => {
     const byMember = new Map();
     payments.forEach((payment) => {
-      if (String(payment.fee?._id || payment.fee) !== selectedFeeId) return;
+      const allocation = getPaymentFeeAllocations(payment).find(
+        (item) => String(item.fee) === selectedFeeId,
+      );
+      if (!allocation) return;
+      const perFeePayment = {
+        ...payment,
+        fee: allocation.fee,
+        claimedAmount: allocation.amount,
+      };
       const memberId = String(payment.member?._id || payment.member);
       const current = byMember.get(memberId);
       if (
@@ -168,7 +184,7 @@ export default function ClassCollectionWorkspace() {
         new Date(payment.createdAt).getTime() >
           new Date(current.createdAt).getTime()
       ) {
-        byMember.set(memberId, payment);
+        byMember.set(memberId, perFeePayment);
       }
     });
     return byMember;
@@ -412,7 +428,7 @@ export default function ClassCollectionWorkspace() {
               >
                 <div className="space-y-2">
                   <div className="flex flex-col gap-2">
-                    <h4 className="font-bold text-[#4A0E17] text-sm leading-snug">
+                    <h4 className="font-bold text-[#4A0E17] text-sm leading-snug capitalize">
                       {fee.title}
                     </h4>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -430,6 +446,7 @@ export default function ClassCollectionWorkspace() {
                         Adviser Approved
                       </span>
                     </div>
+                    <DueDateNotice fee={fee} />
                   </div>
 
                   {fee.description && (
@@ -513,7 +530,7 @@ export default function ClassCollectionWorkspace() {
           <div className="border-b border-slate-200/80 bg-[#4A0E17]/5 px-6 py-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <p className="text-xs font-bold text-[#4A0E17]">
+                <p className="text-xs font-bold text-[#4A0E17] capitalize">
                   {selectedFee.title}
                 </p>
                 <p className="mt-0.5 text-[11px] font-medium text-slate-500">
@@ -629,7 +646,7 @@ export default function ClassCollectionWorkspace() {
 
             <div className="space-y-4 px-5 py-4">
               <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-600">
-                <span className="truncate">{selectedFee.title}</span>
+                <span className="truncate capitalize">{selectedFee.title}</span>
                 <span className="shrink-0 text-[#4A0E17]">
                   {formatCurrency(selectedFee.amount)}
                 </span>

@@ -9,6 +9,8 @@ const transactionSchema = new mongoose.Schema(
       index: true,
     },
     title: { type: String, required: true, trim: true, maxlength: 150 },
+    // "income" is legacy-only. Collections are derived from verified payments,
+    // so new ledger entries are always expenses.
     type: { type: String, enum: ["income", "expense"], required: true },
     category: { type: String, required: true, trim: true, maxlength: 100 },
     amount: { type: Number, required: true, min: 0 },
@@ -24,15 +26,18 @@ const transactionSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    // Expenses can also be funded by an approved borrowing. A transaction uses
+    // either fundingFee or fundingBorrowing, never both.
+    fundingBorrowing: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "FundBorrowing",
+      default: null,
+      index: true,
+    },
     receiptImageUrl: {
       type: String,
       trim: true,
-      required: [
-        function requireReceiptForExpense() {
-          return this.type === "expense";
-        },
-        "Receipt image URL is required for expense entries",
-      ],
+      default: "",
     },
     unitPriceSnapshot: { type: Number, min: 0, default: 0 },
     academicYear: {
@@ -84,5 +89,6 @@ transactionSchema.index({
 });
 transactionSchema.index({ organization: 1, fee: 1, type: 1 });
 transactionSchema.index({ organization: 1, fundingFee: 1, type: 1 });
+transactionSchema.index({ organization: 1, fundingBorrowing: 1, type: 1 });
 
 module.exports = mongoose.model("Transaction", transactionSchema);

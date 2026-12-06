@@ -8,6 +8,9 @@ const Organization = require("../models/OrganizationModels");
 const bcrypt = require("bcryptjs");
 const { processAvatar } = require("../util/avatar");
 const { buildStudentProfilePayload } = require("../util/academicInfoLock");
+const {
+  addMemberToActiveFeesSafe,
+} = require("../util/feeTargetSync");
 
 const cleanNamePart = (value = "") => String(value).trim().replace(/\s+/g, " ");
 
@@ -193,7 +196,7 @@ const reconcileOrganizationRoster = async (orgId) => {
 
       if (!existingPresident) {
         const presidentSurname = cleanNamePart(organization.president);
-        await Member.create({
+        const createdPresident = await Member.create({
           name: presidentSurname,
           surname: presidentSurname,
           email: normalizedPresidentEmail,
@@ -201,6 +204,7 @@ const reconcileOrganizationRoster = async (orgId) => {
           organization: organization._id,
           hasAccount: true,
         });
+        await addMemberToActiveFeesSafe(createdPresident);
       } else if (
         existingPresident.role !== "President" ||
         !existingPresident.hasAccount
@@ -395,13 +399,15 @@ const ensureOfficerMemberRow = async (user) => {
       role: "Member",
     });
     if (existing) return existing;
-    return await Member.create({
+    const created = await Member.create({
       name: user.name,
       email,
       role: "Member",
       organization: orgId,
       hasAccount: true,
     });
+    await addMemberToActiveFeesSafe(created);
+    return created;
   } catch (_error) {
     return null;
   }
@@ -587,7 +593,8 @@ exports.getMembersByOrg = async (req, res) => {
       .select("organizationType")
       .lean();
     const isClassView = organization?.organizationType === "class";
-    const cacheKey = `${orgId}:${isClassView ? "class" : "org"}`;
+    const isParentView = organization?.organizationType === "parent";
+    const cacheKey = `${orgId}:${isClassView ? "class" : isParentView ? "parent" : "org"}`;
 
     const cached = readRosterCache(cacheKey);
     if (cached) {
@@ -613,11 +620,57 @@ exports.getMembersByOrg = async (req, res) => {
           }
         }
 
-        const members = await Member.find({ organization: orgId }).sort({
+        const scopeOrganizationIds = [orgId];
+        if (isParentView) {
+          const childClasses = await Organization.find({
+            parentOrganization: orgId,
+            organizationType: "class",
+          })
+            .select("_id")
+            .lean();
+          childClasses.forEach((child) => {
+            scopeOrganizationIds.push(child._id);
+          });
+        }
+
+        const members = await Member.find({
+          organization: { $in: scopeOrganizationIds },
+        }).sort({
           role: 1,
           createdAt: -1,
         });
-        return attachAcademicUnlockState(members.map(shapeRosterMember));
+
+        const mergedMembers = isParentView
+          ? (() => {
+              const seen = new Set();
+              const merged = [];
+              const addMember = (member) => {
+                const key = String(member.email || "").trim().toLowerCase();
+                if (key) {
+                  if (seen.has(key)) return;
+                  seen.add(key);
+                }
+                merged.push(member);
+              };
+              members
+                .filter(
+                  (member) =>
+                    String(member.organization) === String(orgId),
+                )
+                .forEach(addMember);
+              members
+                .filter(
+                  (member) =>
+                    String(member.organization) !== String(orgId),
+                )
+                .forEach(addMember);
+              return merged;
+            })()
+          : members;
+
+        return attachAcademicUnlockState(
+          mergedMembers.map(shapeRosterMember),
+        );
       })();
 
       rosterBuilds.set(cacheKey, build);
@@ -984,6 +1037,7 @@ exports.addMember = async (req, res) => {
     }
 
     invalidateRosterCache(orgId);
+    await addMemberToActiveFeesSafe(newMember);
 
     return res.status(201).json({
       message: "Officer/Member added successfully!",

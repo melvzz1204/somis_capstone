@@ -1,9 +1,17 @@
 const fs = require("fs");
 const path = require("path");
+const mongoose = require("mongoose");
 const Resolution = require("../models/Resolution");
 const Meeting = require("../models/Meeting");
 const Member = require("../models/MemberOrganization");
 const Organization = require("../models/OrganizationModels");
+const Fee = require("../models/Fee");
+const Payment = require("../models/Payment");
+const { markNotificationSeen } = require("./notificationController");
+
+const markResolutionSeen = (userId) =>
+  markNotificationSeen(userId, ["resolutions"]).catch(() => {});
+const { createBorrowingsFromResolution } = require("../util/fundBorrowings");
 
 // A6: the referenced meeting must have already occurred before its resolution
 // can be created or submitted. Kept as a single constant so it can be relaxed.
@@ -97,17 +105,26 @@ const resolveOvpsasSignature = (user) => resolveGlobalSignature(user);
 const PROPOSAL_FIELDS = [
   "proposalTitle",
   "activityCategory",
+  "activityCategoryOther",
   "projectObjectives",
   "projectDescription",
   "requestedStartDateTime",
   "requestedEndDateTime",
   "targetVenue",
+  "targetVenueOther",
   "expectedAttendees",
   "targetAudience",
   "totalBudgetAllocation",
+  "fundSources",
   "sourceOfFunds",
   "projectLeadPerson",
   "projectLeadContact",
+  "duesCollectionTitle",
+  "duesCollectionCategory",
+  "duesCollectionCategoryLabel",
+  "duesCollectionAmount",
+  "proposalType",
+  "duesCollectionTargetYearLevel",
 ];
 
 const removeFiles = (attachments = []) => {
@@ -178,6 +195,154 @@ const stripResubmissionSuffix = (value) =>
     .trim()
     .replace(/-RE\d+$/i, "");
 
+const roundMoney = (value) => Math.round(value * 100) / 100;
+
+const FUND_SOURCE_BASES = ["Collected", "Expected", "Manual", "Borrowed"];
+const FUND_SOURCE_TYPES = ["Dues", "Rate", "Manual", "Borrowed"];
+const BORROWED_FROM_TYPES = ["Dues", "External"];
+
+// Invalid or missing bases fall back to Manual so legacy rows and hand-typed
+// amounts never claim to be collected money.
+const normalizeFundSourceBasis = (value) => {
+  const basis = String(value || "").trim().toLowerCase();
+  return (
+    FUND_SOURCE_BASES.find((item) => item.toLowerCase() === basis) ||
+    "Manual"
+  );
+};
+
+const normalizeFundSourceType = (value) => {
+  const type = String(value || "").trim().toLowerCase();
+  return (
+    FUND_SOURCE_TYPES.find((item) => item.toLowerCase() === type) || "Manual"
+  );
+};
+
+const toDetailNumber = (value) => {
+  const number = Number(String(value ?? "").replace(/,/g, ""));
+  return Number.isFinite(number) && number >= 0 ? roundMoney(number) : 0;
+};
+
+// Accepts the structured funding rows from the client (array or JSON string)
+// and returns clean fund source objects. Blank rows are dropped and unusable
+// amounts fall back to 0.
+const normalizeFundSources = (value) => {
+  let rows = value;
+  if (typeof rows === "string") {
+    try {
+      rows = JSON.parse(rows);
+    } catch (_error) {
+      rows = [];
+    }
+  }
+  if (!Array.isArray(rows)) return [];
+
+  return rows
+    .map((row) => {
+      if (typeof row === "string") {
+        return { name: row, amount: 0, basis: "Manual" };
+      }
+      return {
+        name: row?.name,
+        amount: row?.amount,
+        basis: row?.basis,
+        sourceType: row?.sourceType,
+        studentCount: row?.studentCount,
+        collectedAmount: row?.collectedAmount,
+        expectedCollection: row?.expectedCollection,
+        ratePerStudent: row?.ratePerStudent,
+        linkedToDuesPlan: row?.linkedToDuesPlan,
+        borrowedFromType: row?.borrowedFromType,
+        borrowedFromFee: row?.borrowedFromFee,
+        borrowedFromName: row?.borrowedFromName,
+        borrowedFromContact: row?.borrowedFromContact,
+        borrowedFromReference: row?.borrowedFromReference,
+        repaymentDueDate: row?.repaymentDueDate,
+        borrowingNotes: row?.borrowingNotes,
+      };
+    })
+    .map((row) => ({
+      ...row,
+      name: String(row.name || "").trim(),
+      rawAmount: row.amount,
+      rawBasis: row.basis,
+      rawType: row.sourceType,
+      rawBorrowedFromType: row.borrowedFromType,
+      rawBorrowedFromFee: row.borrowedFromFee,
+      borrowedFromName: String(row.borrowedFromName || "").trim(),
+      borrowedFromContact: String(row.borrowedFromContact || "").trim(),
+      borrowedFromReference: String(row.borrowedFromReference || "").trim(),
+      rawRepaymentDueDate: row.repaymentDueDate,
+      borrowingNotes: String(row.borrowingNotes || "").trim(),
+    }))
+    .filter(
+      (row) =>
+        row.name || row.borrowedFromName || row.rawBorrowedFromFee,
+    )
+    .map((row) => {
+      const amount = Number(String(row.rawAmount ?? "").replace(/,/g, ""));
+      const sourceType = normalizeFundSourceType(row.rawType);
+      const isBorrowed = sourceType === "Borrowed";
+      const borrowedFromType = isBorrowed
+        ? BORROWED_FROM_TYPES.find(
+            (item) =>
+              item.toLowerCase() ===
+              String(row.rawBorrowedFromType || "").toLowerCase(),
+          ) || (row.rawBorrowedFromFee ? "Dues" : "External")
+        : null;
+      const borrowedFromFee =
+        isBorrowed &&
+        borrowedFromType === "Dues" &&
+        mongoose.Types.ObjectId.isValid(String(row.rawBorrowedFromFee || ""))
+          ? row.rawBorrowedFromFee
+          : null;
+      const borrowedFromName = isBorrowed
+        ? row.borrowedFromName ||
+          (borrowedFromType === "Dues" ? "Dues collection" : "")
+        : "";
+      const repaymentDate = row.rawRepaymentDueDate
+        ? new Date(row.rawRepaymentDueDate)
+        : null;
+      const normalized = {
+        name:
+          row.name ||
+          (isBorrowed
+            ? `Borrowed from ${borrowedFromName || "source"}`
+            : ""),
+        amount:
+          Number.isFinite(amount) && amount >= 0 ? roundMoney(amount) : 0,
+        basis: isBorrowed
+          ? "Borrowed"
+          : normalizeFundSourceBasis(row.rawBasis),
+        sourceType,
+        studentCount: toDetailNumber(row.studentCount),
+        collectedAmount: toDetailNumber(row.collectedAmount),
+        expectedCollection: toDetailNumber(row.expectedCollection),
+        ratePerStudent: toDetailNumber(row.ratePerStudent),
+      };
+      if (
+        row.linkedToDuesPlan === true ||
+        row.linkedToDuesPlan === "true"
+      ) {
+        normalized.linkedToDuesPlan = true;
+      }
+      if (isBorrowed) {
+        normalized.linkedToDuesPlan = false;
+        normalized.borrowedFromType = borrowedFromType;
+        normalized.borrowedFromFee = borrowedFromFee;
+        normalized.borrowedFromName = borrowedFromName;
+        normalized.borrowedFromContact = row.borrowedFromContact;
+        normalized.borrowedFromReference = row.borrowedFromReference;
+        normalized.repaymentDueDate =
+          repaymentDate && !Number.isNaN(repaymentDate.getTime())
+            ? repaymentDate
+            : null;
+        normalized.borrowingNotes = row.borrowingNotes;
+      }
+      return normalized;
+    });
+};
+
 const buildActivityProposal = (raw = {}, attachments = []) => {
   const proposal = {};
   PROPOSAL_FIELDS.forEach((field) => {
@@ -197,12 +362,153 @@ const buildActivityProposal = (raw = {}, attachments = []) => {
       : proposal.totalBudgetAllocation;
   }
   if (proposal.sourceOfFunds !== undefined) {
-    proposal.sourceOfFunds = String(proposal.sourceOfFunds || "").trim();
+    // Multiple sources are stored one per line; drop blanks so the saved
+    // string stays clean no matter how the secretary spaced the input.
+    proposal.sourceOfFunds = String(proposal.sourceOfFunds || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  // Structured funding breakdown is authoritative when present: names are
+  // mirrored into `sourceOfFunds` and the total is the sum of the rows.
+  const normalizedFundSources = normalizeFundSources(
+    Object.prototype.hasOwnProperty.call(raw, "fundSources")
+      ? raw.fundSources
+      : undefined,
+  );
+  if (Object.prototype.hasOwnProperty.call(raw, "fundSources")) {
+    // Never persist raw client rows that failed normalization.
+    proposal.fundSources = normalizedFundSources;
+  }
+  if (normalizedFundSources.length > 0) {
+    proposal.fundSources = normalizedFundSources;
+    proposal.sourceOfFunds = normalizedFundSources
+      .map((row) => row.name)
+      .join("\n");
+    proposal.totalBudgetAllocation = roundMoney(
+      normalizedFundSources.reduce((sum, row) => sum + row.amount, 0),
+    );
+  } else if (proposal.sourceOfFunds !== undefined) {
+    // Legacy payload: no per-source amounts yet. Split the names and keep the
+    // stored total on the first row so editing an old resolution loses nothing.
+    const names = proposal.sourceOfFunds
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (names.length > 0) {
+      const legacyTotal = Number(proposal.totalBudgetAllocation);
+      const safeTotal =
+        Number.isFinite(legacyTotal) && legacyTotal >= 0
+          ? roundMoney(legacyTotal)
+          : 0;
+      proposal.fundSources = names.map((name, index) => ({
+        name: name.slice(0, 200),
+        amount: index === 0 ? safeTotal : 0,
+        basis: "Manual",
+      }));
+    }
+  }
+  if (proposal.activityCategoryOther !== undefined) {
+    proposal.activityCategoryOther = String(
+      proposal.activityCategoryOther || "",
+    ).trim();
+  }
+  // Keep the free-text detail only when "Others" is the chosen category, so a
+  // stale value never leaks into later edits.
+  if (
+    proposal.activityCategory !== undefined &&
+    proposal.activityCategory !== "Others"
+  ) {
+    proposal.activityCategoryOther = "";
+  }
+  if (proposal.targetVenueOther !== undefined) {
+    proposal.targetVenueOther = String(proposal.targetVenueOther || "").trim();
+  }
+  // Same cleanup for the venue detail when a fixed venue is chosen.
+  if (proposal.targetVenue !== undefined && proposal.targetVenue !== "Others") {
+    proposal.targetVenueOther = "";
   }
   proposal.requiresFeeCollection =
     raw.requiresFeeCollection === true || raw.requiresFeeCollection === "true";
+  const proposalType = String(raw.proposalType || "activity")
+    .trim()
+    .toLowerCase();
+  proposal.proposalType = proposalType === "collection" ? "collection" : "activity";
+  const collectionTargetYear = String(
+    raw.duesCollectionTargetYearLevel || "All",
+  ).trim();
+  proposal.duesCollectionTargetYearLevel = [
+    "All",
+    "1st Year",
+    "2nd Year",
+    "3rd Year",
+    "4th Year",
+    "5th Year+",
+  ].includes(collectionTargetYear)
+    ? collectionTargetYear
+    : "All";
+  // A collection-only resolution always needs its dues plan.
+  if (proposal.proposalType === "collection") {
+    proposal.requiresFeeCollection = true;
+  }
+
+  // The dues plan only exists when the activity needs a collection. Store the
+  // approved title, category, and per-student amount so the dues creation step
+  // can inherit them, and clear stale values when the checkbox is off.
+  if (proposal.requiresFeeCollection) {
+    proposal.duesCollectionTitle = String(
+      proposal.duesCollectionTitle || "",
+    )
+      .trim()
+      .slice(0, 150);
+    proposal.duesCollectionCategory = String(
+      proposal.duesCollectionCategory || "",
+    )
+      .trim()
+      .slice(0, 100);
+    proposal.duesCollectionCategoryLabel = String(
+      proposal.duesCollectionCategoryLabel || "",
+    )
+      .trim()
+      .slice(0, 150);
+    const duesAmount = Number(proposal.duesCollectionAmount);
+    proposal.duesCollectionAmount =
+      Number.isFinite(duesAmount) && duesAmount >= 0
+        ? roundMoney(duesAmount)
+        : 0;
+  } else {
+    proposal.duesCollectionTitle = "";
+    proposal.duesCollectionCategory = "";
+    proposal.duesCollectionCategoryLabel = "";
+    proposal.duesCollectionAmount = 0;
+  }
+
   proposal.attachments = attachments;
   return proposal;
+};
+
+// A resolution that asks for a dues collection must carry a complete plan so
+// the dues creation step never has to guess the title, category, or amount.
+const validateDuesPlan = (proposal) => {
+  if (!proposal?.requiresFeeCollection) return "";
+  if (!String(proposal.duesCollectionTitle || "").trim()) {
+    return "Enter the dues collection title.";
+  }
+  if (!String(proposal.duesCollectionCategory || "").trim()) {
+    return "Select a dues collection category.";
+  }
+  if (
+    String(proposal.duesCollectionCategory || "").toLowerCase() === "others" &&
+    !String(proposal.duesCollectionCategoryLabel || "").trim()
+  ) {
+    return "Specify the fee category when Others is selected.";
+  }
+  if (!(Number(proposal.duesCollectionAmount) > 0)) {
+    return "Enter the dues collection amount per student.";
+  }
+  return "";
 };
 
 const sendValidationError = (res, error) =>
@@ -242,6 +548,7 @@ const findUsableMeeting = async (meetingId, organizationId) => {
 
   if (
     REQUIRE_MEETING_ALREADY_OCCURRED &&
+    !meeting.endedAt &&
     new Date(meeting.endDateTime).getTime() > Date.now()
   ) {
     return {
@@ -327,6 +634,12 @@ const createResolution = async (req, res) => {
       newProposalAttachments,
     );
 
+    const duesPlanError = validateDuesPlan(activityProposal);
+    if (duesPlanError) {
+      cleanupAll();
+      return res.status(400).json({ success: false, message: duesPlanError });
+    }
+
     const resolution = await Resolution.create({
       org: req.user.organization,
       meeting: meeting._id,
@@ -340,6 +653,7 @@ const createResolution = async (req, res) => {
       status: "Draft",
     });
 
+    await markResolutionSeen(req.user._id);
     return res.status(201).json({
       success: true,
       message: "Resolution created successfully.",
@@ -355,6 +669,128 @@ const createResolution = async (req, res) => {
       .status(500)
       .json({ success: false, message: "Could not create resolution." });
   }
+};
+
+// Older resolutions stored only the source name and amount. When the basis is
+// Collected or Expected, match the row to a fee in the same organization so
+// reviewers can still expand the breakdown. This is read-only enrichment; it
+// is not persisted until the resolution is saved again.
+const enrichLegacyFundSources = async (resolutions) => {
+  const list = resolutions.map((resolution) =>
+    resolution?.toObject ? resolution.toObject() : resolution,
+  );
+  const orgIds = new Set();
+
+  list.forEach((resolution) => {
+    (resolution?.activityProposal?.fundSources || []).forEach((source) => {
+      if (
+        source &&
+        source.name &&
+        (source.basis === "Collected" || source.basis === "Expected") &&
+        (!source.sourceType || source.sourceType === "Manual") &&
+        !source.studentCount &&
+        !source.collectedAmount &&
+        !source.expectedCollection &&
+        !source.ratePerStudent
+      ) {
+        orgIds.add(String(resolution.org?._id || resolution.org || ""));
+      }
+    });
+  });
+  orgIds.delete("");
+  if (orgIds.size === 0) return list;
+
+  const fees = await Fee.find({ org: { $in: [...orgIds] } }).lean();
+  if (fees.length === 0) return list;
+
+  const feeIds = fees.map((fee) => fee._id);
+  const collectedRows = await Payment.aggregate([
+    {
+      $match: {
+        status: "VERIFIED",
+        $or: [
+          { fee: { $in: feeIds } },
+          { "feeAllocations.fee": { $in: feeIds } },
+        ],
+      },
+    },
+    {
+      $project: {
+        allocations: {
+          $cond: [
+            {
+              $gt: [
+                { $size: { $ifNull: ["$feeAllocations", []] } },
+                0,
+              ],
+            },
+            "$feeAllocations",
+            [{ fee: "$fee", amount: "$claimedAmount" }],
+          ],
+        },
+      },
+    },
+    { $unwind: "$allocations" },
+    { $match: { "allocations.fee": { $in: feeIds } } },
+    {
+      $group: {
+        _id: "$allocations.fee",
+        total: { $sum: "$allocations.amount" },
+      },
+    },
+  ]);
+  const collectedByFee = new Map(
+    collectedRows.map((row) => [String(row._id), Number(row.total) || 0]),
+  );
+
+  const feesByOrgTitle = new Map();
+  fees.forEach((fee) => {
+    const key = `${String(fee.org)}::${String(fee.title || "")
+      .trim()
+      .toLowerCase()}`;
+    if (!feesByOrgTitle.has(key)) feesByOrgTitle.set(key, []);
+    feesByOrgTitle.get(key).push(fee);
+  });
+
+  list.forEach((resolution) => {
+    const orgId = String(resolution.org?._id || resolution.org || "");
+    (resolution?.activityProposal?.fundSources || []).forEach((source) => {
+      if (
+        !source ||
+        !source.name ||
+        (source.basis !== "Collected" && source.basis !== "Expected") ||
+        (source.sourceType && source.sourceType !== "Manual") ||
+        source.studentCount ||
+        source.collectedAmount ||
+        source.expectedCollection ||
+        source.ratePerStudent
+      ) {
+        return;
+      }
+
+      const candidates =
+        feesByOrgTitle.get(
+          `${orgId}::${String(source.name).trim().toLowerCase()}`,
+        ) || [];
+      const amount = Number(source.amount) || 0;
+      const collectedOf = (fee) => collectedByFee.get(String(fee._id)) || 0;
+      const expectedOf = (fee) => Number(fee.expectedCollection) || 0;
+      const match = candidates.find((fee) => {
+        const target =
+          source.basis === "Collected" ? collectedOf(fee) : expectedOf(fee);
+        return Math.abs(target - amount) < 0.01;
+      });
+      if (!match) return;
+
+      source.sourceType = "Dues";
+      source.studentCount = Number(match.targetMemberCount) || 0;
+      source.collectedAmount = collectedOf(match);
+      source.expectedCollection = expectedOf(match);
+      source.ratePerStudent = Number(match.amount) || 0;
+    });
+  });
+
+  return list;
 };
 
 const getResolutions = async (req, res) => {
@@ -439,10 +875,12 @@ const getResolutions = async (req, res) => {
       .populate("meeting", "title startDateTime venue audience")
       .sort({ createdAt: -1 });
 
+    const data = await enrichLegacyFundSources(resolutions);
+
     return res.json({
       success: true,
-      count: resolutions.length,
-      data: resolutions,
+      count: data.length,
+      data,
     });
   } catch (error) {
     console.error("Error retrieving resolutions:", error);
@@ -468,7 +906,8 @@ const getResolution = async (req, res) => {
         .json({ success: false, message: "Resolution not found." });
     }
 
-    return res.json({ success: true, data: resolution });
+    const [data] = await enrichLegacyFundSources([resolution]);
+    return res.json({ success: true, data });
   } catch (error) {
     if (error.name === "CastError") {
       return res
@@ -599,6 +1038,12 @@ const updateResolution = async (req, res) => {
       ];
     }
 
+    const duesPlanError = validateDuesPlan(resolution.activityProposal);
+    if (duesPlanError) {
+      cleanupAll();
+      return res.status(400).json({ success: false, message: duesPlanError });
+    }
+
     resolution.attachments = [
       ...retainedAttachments,
       ...newResolutionAttachments,
@@ -610,6 +1055,7 @@ const updateResolution = async (req, res) => {
       ...removedProposalAttachments,
     ]);
 
+    await markResolutionSeen(req.user._id);
     return res.json({
       success: true,
       message: "Resolution updated successfully.",
@@ -647,6 +1093,11 @@ const submitResolution = async (req, res) => {
       });
     }
 
+    const duesPlanError = validateDuesPlan(resolution.activityProposal);
+    if (duesPlanError) {
+      return res.status(400).json({ success: false, message: duesPlanError });
+    }
+
     const meetingResult = await findUsableMeeting(
       resolution.meeting,
       req.user.organization,
@@ -674,6 +1125,7 @@ const submitResolution = async (req, res) => {
         resolution.resubmitCount || 1,
       );
       const savedResubmission = await resolution.save();
+      await markResolutionSeen(req.user._id);
       return res.json({
         success: true,
         message: `Resubmission ${savedResubmission.resolutionNumber} sent for president approval.`,
@@ -703,6 +1155,7 @@ const submitResolution = async (req, res) => {
       saved = await saved.save();
     }
 
+    await markResolutionSeen(req.user._id);
     return res.json({
       success: true,
       message: "Resolution submitted for president approval.",
@@ -765,6 +1218,7 @@ const resubmitResolution = async (req, res) => {
     resolution.ovpsasReview = undefined;
 
     const saved = await resolution.save();
+    await markResolutionSeen(req.user._id);
     return res.json({
       success: true,
       message: `Resolution reopened for revision. It will be submitted as ${formatResubmissionNumber(saved.baseResolutionNumber, saved.resubmitCount)}.`,
@@ -781,14 +1235,30 @@ const resubmitResolution = async (req, res) => {
   }
 };
 
+// A rejection is only actionable when the reviewer explains it, so the rest of
+// the signatory chain knows what has to change.
+const getRejectionCommentError = (decision, remarks) =>
+  decision === "Rejected" && !String(remarks || "").trim()
+    ? "Add a comment explaining the rejection."
+    : "";
+
 const reviewResolution = async (req, res) => {
   const { decision, remarks = "" } = req.body;
+  const trimmedRemarks = String(remarks).trim();
   const rule = REVIEW_RULES[req.user.role];
 
   if (!["Approved", "Rejected"].includes(decision)) {
     return res.status(400).json({
       success: false,
       message: "A valid approval decision is required.",
+    });
+  }
+
+  const rejectionCommentError = getRejectionCommentError(decision, remarks);
+  if (rejectionCommentError) {
+    return res.status(400).json({
+      success: false,
+      message: rejectionCommentError,
     });
   }
 
@@ -839,7 +1309,7 @@ const reviewResolution = async (req, res) => {
     resolution[rule.reviewField] = {
       decision,
       digitalSignature,
-      remarks: String(remarks).trim(),
+      remarks: trimmedRemarks,
       reviewedBy: req.user._id,
       reviewedAt: new Date(),
     };
@@ -847,10 +1317,21 @@ const reviewResolution = async (req, res) => {
     if (decision === "Approved" && rule.nextStatus === "Adopted") {
       resolution.adoptedAt = new Date();
       resolution.adoptedBy = req.user._id;
+      try {
+        await createBorrowingsFromResolution(resolution, req.user._id);
+      } catch (error) {
+        return res.status(409).json({
+          success: false,
+          message:
+            error.message ||
+            "Unable to create the borrowing records for this resolution.",
+        });
+      }
     }
 
     await resolution.save();
 
+    await markResolutionSeen(req.user._id);
     const message =
       decision === "Rejected"
         ? `Resolution rejected by the ${rule.reviewerLabel}.`
@@ -1018,7 +1499,9 @@ const getAdoptableResolutions = async (req, res) => {
       org: req.user.organization,
       status: "Adopted",
     })
-      .select("resolutionNumber title adoptedAt activityProposal.proposalTitle")
+      .select(
+        "resolutionNumber title adoptedAt activityProposal.proposalTitle activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionCategoryLabel activityProposal.duesCollectionAmount",
+      )
       .sort({ adoptedAt: -1 })
       .lean();
 
@@ -1054,8 +1537,10 @@ module.exports = {
   // Exported for unit tests and reuse.
   REVIEW_RULES,
   REQUIRE_MEETING_ALREADY_OCCURRED,
+  getRejectionCommentError,
   PROPOSAL_FIELDS,
   buildActivityProposal,
+  validateDuesPlan,
   parseJsonArray,
   parseJsonObject,
   parseRetainedAttachmentIds,

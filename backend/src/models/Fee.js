@@ -111,6 +111,14 @@ const feeSchema = new mongoose.Schema(
     adviserReview: {
       decision: { type: String, enum: ["Approved", "Rejected"] },
       remarks: { type: String, trim: true, maxlength: 500, default: "" },
+      // Records whether the review was for the whole collection or only for a
+      // due-date change, so a rejected deadline keeps its own badge/comment.
+      reviewType: {
+        type: String,
+        enum: ["collection", "due_date_change"],
+      },
+      previousDueDate: Date,
+      requestedDueDate: Date,
       reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
       reviewedAt: Date,
     },

@@ -64,7 +64,7 @@ export default function DuesMasterListModal({
   const [reloadKey, setReloadKey] = useState(0);
 
   const [search, setSearch] = useState("");
-  const [academicYear, setAcademicYear] = useState("all");
+  const academicYear = activePeriod?.academicYear || "all";
   const [semester, setSemester] = useState("all");
   const [collectionId, setCollectionId] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -101,15 +101,6 @@ export default function DuesMasterListModal({
   }, [isOpen, reloadKey]);
 
   const sourceFees = remoteFees ?? fees;
-
-  const academicYearOptions = useMemo(() => {
-    const values = new Set();
-    sourceFees.forEach((fee) => {
-      if (fee.academicYear) values.add(fee.academicYear);
-    });
-    if (activePeriod?.academicYear) values.add(activePeriod.academicYear);
-    return [...values].sort((a, b) => b.localeCompare(a));
-  }, [sourceFees, activePeriod]);
 
   const semesterOptions = useMemo(() => {
     const extras = new Set();
@@ -265,12 +256,6 @@ export default function DuesMasterListModal({
     setPage(1);
   };
 
-  const handleAcademicYearChange = (event) => {
-    setAcademicYear(event.target.value);
-    setCollectionId("all");
-    setPage(1);
-  };
-
   const handleSemesterChange = (event) => {
     setSemester(event.target.value);
     setCollectionId("all");
@@ -286,7 +271,6 @@ export default function DuesMasterListModal({
 
   const clearFilters = () => {
     setSearch("");
-    setAcademicYear("all");
     setSemester("all");
     setCollectionId("all");
     setStatusFilter("all");
@@ -400,19 +384,9 @@ export default function DuesMasterListModal({
               className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
             />
           </div>
-          <select
-            value={academicYear}
-            onChange={handleAcademicYearChange}
-            aria-label="Filter by academic year"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-[#4A0E17] xl:w-44"
-          >
-            <option value="all">All academic years</option>
-            {academicYearOptions.map((year) => (
-              <option key={year} value={year}>
-                AY {year}
-              </option>
-            ))}
-          </select>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 xl:w-44">
+            AY {academicYear === "all" ? "All" : academicYear}
+          </div>
           <select
             value={semester}
             onChange={handleSemesterChange}

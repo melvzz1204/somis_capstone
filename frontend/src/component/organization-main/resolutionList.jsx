@@ -1,5 +1,8 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import API from "../../api/axios";
+import { formatCollectionReason } from "../../util/collectionReasons";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
 import FundSourceBreakdown from "./fundSourceBreakdown";
@@ -66,6 +69,34 @@ export default function ResolutionList({
   const [expandedResolutions, setExpandedResolutions] = useState(
     () => new Set(),
   );
+  const [planStatus, setPlanStatus] = useState({
+    approved: null,
+    academicYear: "",
+  });
+
+  const loadPlanStatus = useCallback(async () => {
+    try {
+      const response = await API.get("/organization-documents/plan-status");
+      setPlanStatus({
+        approved: Boolean(response?.data?.approved),
+        academicYear: response?.data?.academicYear || "",
+      });
+    } catch {
+      // The backend still enforces the gate; leave the list usable when the
+      // status check itself fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    const request = window.setTimeout(() => {
+      loadPlanStatus();
+    }, 0);
+    return () => window.clearTimeout(request);
+  }, [loadPlanStatus]);
+
+  useRealtimeRefresh(["organization-documents"], loadPlanStatus);
+
+  const planRequired = planStatus.approved === false;
 
   const toggleResolutionExpanded = (resolutionId) => {
     setExpandedResolutions((current) => {
@@ -216,12 +247,31 @@ export default function ResolutionList({
           <button
             type="button"
             onClick={onCreate}
-            className="rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
+            disabled={planRequired}
+            title={
+              planRequired
+                ? "Approve the Organization Plan before creating resolutions"
+                : undefined
+            }
+            className="rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50"
           >
             + Create Resolution
           </button>
         </div>
       </div>
+
+      {planRequired && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="text-xs font-extrabold text-amber-900">
+            Organization Plan required
+          </p>
+          <p className="mt-1 text-[11px] leading-5 text-amber-800">
+            The Organization Plan for AY {planStatus.academicYear} must be
+            approved before creating resolutions. Open the Organization Plan tab
+            to submit or review it.
+          </p>
+        </div>
+      )}
 
       <div
         className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-1"
@@ -314,6 +364,16 @@ export default function ResolutionList({
                       >
                         {resolution.status}
                       </span>
+                      {(resolution.plan?.programService ||
+                        resolution.plan?.projectTitle) && (
+                        <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          {resolution.plan.programService
+                            ? `Program / Service: ${resolution.plan.programService}`
+                            : `Plan: ${String(
+                                resolution.plan.projectTitle,
+                              ).split("\n")[0]}`}
+                        </span>
+                      )}
                     </div>
                     {resolution.subject && (
                       <p className="mt-1 text-xs italic text-slate-500">
@@ -340,6 +400,9 @@ export default function ResolutionList({
                           ·{" "}
                           {proposal.duesCollectionCategoryLabel ||
                             proposal.duesCollectionCategory}
+                          {formatCollectionReason(proposal)
+                            ? ` · ${formatCollectionReason(proposal)}`
+                            : ""}
                         </>
                       ) : (
                         <>

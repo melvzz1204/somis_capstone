@@ -84,6 +84,14 @@ const feeSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    // When true, the collection blocks the annual clearance of every targeted
+    // member until it is paid. The clearance checklist is derived from these
+    // flagged collections, so no separate requirement record is stored.
+    requiresClearance: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

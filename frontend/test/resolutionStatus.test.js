@@ -29,8 +29,8 @@ test("pending reviewer mapping follows president -> adviser -> dean", () => {
   assert.equal(PENDING_REVIEWER_BY_STATUS["Pending Dean Review"], "dean");
 });
 
-test("status labels and classes are defined for all six statuses", () => {
-  assert.equal(RESOLUTION_STATUSES.length, 6);
+test("status labels and classes are defined for all eight statuses", () => {
+  assert.equal(RESOLUTION_STATUSES.length, 8);
   for (const status of RESOLUTION_STATUSES) {
     assert.equal(typeof STATUS_LABELS[status], "string");
     assert.equal(typeof STATUS_CLASSES[status], "string");

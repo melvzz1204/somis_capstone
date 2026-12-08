@@ -25,13 +25,20 @@ const DOCUMENT_PENDING_STATUS = {
     "Activity Plan": "Pending Adviser Review",
   },
   dean: { "Activity Plan": "Pending Dean Review" },
+  director: {
+    "Annual Report": "Pending Director Review",
+    "Activity Plan": "Pending Director Review",
+  },
   admin: {
     "Annual Report": "Pending OVPSAS Review",
     "Activity Plan": "Pending OVPSAS Review",
   },
 };
 
-const SUBMITTER_ROLES = ["secretary", "org_admin", "treasurer"];
+const DOCUMENT_SUBMITTER_ROLES = {
+  "Annual Report": ["secretary", "org_admin", "treasurer"],
+  "Activity Plan": ["secretary", "org_admin"],
+};
 const GLOBAL_REVIEWER_ROLES = ["admin", "director"];
 
 const getOrganizationId = (user) =>
@@ -96,7 +103,7 @@ const countOrganizationDocuments = async (user, documentType, seenAt) => {
     updatedAt: { $gt: seenAt },
   };
 
-  if (role !== "admin") {
+  if (!GLOBAL_REVIEWER_ROLES.includes(role)) {
     if (!organizationId) return 0;
     query.org = organizationId;
   }
@@ -107,7 +114,9 @@ const countOrganizationDocuments = async (user, documentType, seenAt) => {
       { status: pendingStatus },
       { createdBy: user._id, status: { $in: ["Approved", "Rejected"] } },
     ];
-  } else if (SUBMITTER_ROLES.includes(role)) {
+  } else if (
+    (DOCUMENT_SUBMITTER_ROLES[documentType] || []).includes(role)
+  ) {
     query.createdBy = user._id;
   } else {
     return 0;

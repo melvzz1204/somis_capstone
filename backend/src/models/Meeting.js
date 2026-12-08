@@ -47,6 +47,20 @@ const meetingSchema = new mongoose.Schema(
       maxlength: 60,
       default: "",
     },
+    // One project from the approved Organization Plan grounds this meeting.
+    // Values are snapshotted so the meeting keeps its context even if the plan
+    // is later revised. The resolution created from this meeting inherits them.
+    plan: {
+      document: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "OrganizationDocument",
+        default: null,
+      },
+      projectId: { type: mongoose.Schema.Types.ObjectId, default: null },
+      programService: { type: String, trim: true, maxlength: 200, default: "" },
+      projectTitle: { type: String, trim: true, maxlength: 2000, default: "" },
+      academicYear: { type: String, trim: true, default: "" },
+    },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

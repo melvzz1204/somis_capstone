@@ -2,38 +2,10 @@ const currentAcademicYearStart = new Date().getFullYear();
 
 export const CLEARANCE_ACADEMIC_YEAR = `${currentAcademicYearStart} - ${currentAcademicYearStart + 1}`;
 
-export const CLEARANCE_REQUIREMENTS = [
-  {
-    id: "organization-fee",
-    label: "Organization Fee",
-    feeCategories: ["organization_fee"],
-    exemptible: false,
-  },
-  {
-    id: "paf",
-    label: "PAF",
-    feeCategories: ["paf"],
-    exemptible: false,
-  },
-  {
-    id: "study-center",
-    label: "Study Center",
-    feeCategories: ["study_center"],
-    exemptible: false,
-  },
-  {
-    id: "attendance-fines",
-    label: "Attendance Fines",
-    feeCategories: ["attendance_fines"],
-    exemptible: true,
-  },
-  {
-    id: "organization-week-fee",
-    label: "Organization Week Fee",
-    feeCategories: ["organization_week_fee"],
-    exemptible: true,
-  },
-];
+// Due status will be generated from recorded organization fees later. The
+// fixed clearance categories are intentionally removed until that automation
+// is in place.
+export const CLEARANCE_REQUIREMENTS = [];
 
 export function getOrganizationClearanceConfig(organization) {
   const acronym = String(organization?.acronym || "ORG")
@@ -47,22 +19,11 @@ export function getOrganizationClearanceConfig(organization) {
     college,
     name,
     title: `${acronym} Annual Clearance`,
-    organizationFeeLabel: `${acronym} Fee`,
-    organizationWeekFeeLabel: `${acronym} Week Fee`,
   };
 }
 
-export function getOrganizationRequirements(organization) {
-  const config = getOrganizationClearanceConfig(organization);
-  return CLEARANCE_REQUIREMENTS.map((requirement) => ({
-    ...requirement,
-    label:
-      requirement.id === "organization-fee"
-        ? config.organizationFeeLabel
-        : requirement.id === "organization-week-fee"
-          ? config.organizationWeekFeeLabel
-          : requirement.label,
-  }));
+export function getOrganizationRequirements() {
+  return CLEARANCE_REQUIREMENTS.map((requirement) => ({ ...requirement }));
 }
 
 export const normalizeClearanceText = (value) =>
@@ -185,6 +146,78 @@ const paymentFeeIdsFor = (payment) => {
   return feeId ? [feeId] : [];
 };
 
+// A dues collection flagged with `requiresClearance` becomes one clearance
+// requirement. It is matched to payments by fee id rather than category so two
+// flagged collections in the same category never satisfy each other.
+const buildFeeRequirement = (fee, payments = []) => {
+  const requirement = {
+    id: `fee:${feeIdFor(fee)}`,
+    label: String(fee?.title || "").trim() || "Dues collection",
+    feeCategories: [String(fee?.category || "").trim().toLowerCase()],
+    exemptible: false,
+    sourceFeeId: feeIdFor(fee),
+    fee,
+    fees: [fee],
+  };
+
+  // A collection that does not target this student is not a blocker. Marking it
+  // exempted keeps the clearance total honest without hiding the collection.
+  if (fee?.applicableToStudent === false) {
+    return {
+      ...requirement,
+      payment: null,
+      status: "Exempted",
+      isSatisfied: true,
+    };
+  }
+
+  const feePayments = payments.filter((payment) =>
+    paymentFeeIdsFor(payment).includes(feeIdFor(fee)),
+  );
+  const verified = feePayments.find(
+    (payment) => payment.status === "VERIFIED",
+  );
+  if (verified) {
+    return {
+      ...requirement,
+      payment: verified,
+      status: "Paid",
+      isSatisfied: true,
+    };
+  }
+
+  const rejected = feePayments.find(
+    (payment) => payment.status === "REJECTED",
+  );
+  if (rejected) {
+    return {
+      ...requirement,
+      payment: rejected,
+      status: "Rejected",
+      isSatisfied: false,
+    };
+  }
+
+  const pending = feePayments.find(
+    (payment) => payment.status === "PENDING_MANUAL_REVIEW",
+  );
+  if (pending) {
+    return {
+      ...requirement,
+      payment: pending,
+      status: "For review",
+      isSatisfied: false,
+    };
+  }
+
+  return {
+    ...requirement,
+    payment: null,
+    status: "Unpaid",
+    isSatisfied: false,
+  };
+};
+
 const isMatchingFee = (requirement, fee) => {
   const category = String(fee?.category || "")
     .trim()
@@ -221,7 +254,7 @@ export function getClearanceRequirements(
     (fee) => academicYearKey(fee.academicYear) === requestedYear,
   );
 
-  return getOrganizationRequirements(organization).map((requirement) => {
+  const staticRequirements = getOrganizationRequirements(organization).map((requirement) => {
     // Attendance fines are event penalties, not dues collections. When the
     // caller supplies fine records, they are the authoritative source for this
     // requirement. A null value keeps the legacy fee-drive behavior for older
@@ -324,6 +357,15 @@ export function getClearanceRequirements(
       isSatisfied: false,
     };
   });
+
+  // Dues collections flagged with `requiresClearance` are the source of the
+  // annual clearance checklist. The static requirements above stay for legacy
+  // categories and remain empty until those are fully retired.
+  const feeRequirements = eligibleFees
+    .filter((fee) => fee?.requiresClearance === true)
+    .map((fee) => buildFeeRequirement(fee, payments));
+
+  return [...staticRequirements, ...feeRequirements];
 }
 
 export function isCicssoOrganization(organization) {
@@ -360,8 +402,7 @@ export function getClearanceSummary(
     academicYear,
     isCleared:
       isCicsso &&
-      requirements.length ===
-        getOrganizationRequirements(organization).length &&
+      requirements.length > 0 &&
       satisfiedCount === requirements.length,
   };
 }

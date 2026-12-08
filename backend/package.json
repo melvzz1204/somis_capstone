@@ -11,7 +11,10 @@
     "dummy:fee-paid": "node scripts/markFeeFullyPaid.js",
     "dummy:fee-paid:clear": "node scripts/clearDummyFeePayments.js",
     "dummy:collection-resolutions": "node scripts/createTestCollectionResolutions.js",
-    "dummy:income-cleanup": "node scripts/deleteIncomeTransactions.js"
+    "dummy:income-cleanup": "node scripts/deleteIncomeTransactions.js",
+    "backup:attendance": "node scripts/exportEventAttendanceCsv.js",
+    "backup:prewipe": "node scripts/backupTransactionalData.js",
+    "wipe:test-data": "node scripts/wipeTransactionalData.js"
   },
   "keywords": [],
   "author": "",

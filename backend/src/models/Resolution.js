@@ -20,12 +20,6 @@ const TARGET_VENUES = [
   "Off-Campus / Virtual",
   "Others",
 ];
-const TARGET_AUDIENCES = [
-  "Org Members Only",
-  "All University Students",
-  "Faculty & Staff",
-  "Open to External Public",
-];
 const RESOLUTION_STATUSES = [
   "Draft",
   "Submitted",
@@ -175,11 +169,19 @@ const activityProposalSchema = new mongoose.Schema(
       },
     },
     expectedAttendees: { type: Number, required: true, min: 0 },
+    // The audience follows the organization's actual roster (all members or
+    // one year level), so the value is not restricted to a fixed list.
     targetAudience: {
       type: String,
       required: true,
-      enum: TARGET_AUDIENCES,
+      trim: true,
+      maxlength: 100,
     },
+    // The three columns behind targetAudience. They stay optional so records
+    // saved with the old one-column control keep validating.
+    targetProgram: { type: String, trim: true, maxlength: 100, default: "" },
+    targetYearLevel: { type: String, trim: true, maxlength: 100, default: "" },
+    targetSection: { type: String, trim: true, maxlength: 100, default: "" },
     totalBudgetAllocation: { type: Number, required: true, min: 0 },
     // Structured breakdown of the budget: one row per funding source.
     // `sourceOfFunds`/`totalBudgetAllocation` stay as derived/legacy mirrors.
@@ -223,6 +225,21 @@ const activityProposalSchema = new mongoose.Schema(
       enum: ["All", "1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year+"],
       default: "All",
     },
+    // Why the organization needs to collect without holding an activity. Only
+    // used by collection-only resolutions; the custom text applies when the
+    // choice is "Others".
+    duesCollectionReason: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
+    duesCollectionReasonOther: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
     attachments: { type: [attachmentSchema], default: [] },
   },
   { _id: false },
@@ -263,6 +280,20 @@ const resolutionSchema = new mongoose.Schema(
     // kept only for older records and are no longer collected on create.
     resolvedClauses: { type: [String], default: [] },
     activityProposal: { type: activityProposalSchema, required: true },
+    // Optional link to one project in the approved annual Organization Plan.
+    // The title and academic year are snapshotted so the resolution keeps its
+    // context even if the plan is later revised.
+    plan: {
+      document: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "OrganizationDocument",
+        default: null,
+      },
+      projectId: { type: mongoose.Schema.Types.ObjectId, default: null },
+      programService: { type: String, trim: true, maxlength: 200, default: "" },
+      projectTitle: { type: String, trim: true, maxlength: 2000, default: "" },
+      academicYear: { type: String, trim: true, default: "" },
+    },
     attachments: { type: [attachmentSchema], default: [] },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
@@ -363,7 +394,6 @@ const Resolution = mongoose.model("Resolution", resolutionSchema);
 
 Resolution.ACTIVITY_CATEGORIES = ACTIVITY_CATEGORIES;
 Resolution.TARGET_VENUES = TARGET_VENUES;
-Resolution.TARGET_AUDIENCES = TARGET_AUDIENCES;
 Resolution.RESOLUTION_STATUSES = RESOLUTION_STATUSES;
 
 module.exports = Resolution;

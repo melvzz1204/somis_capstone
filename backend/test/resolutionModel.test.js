@@ -43,6 +43,61 @@ test("a resolution title is stored in uppercase", async () => {
   assert.equal(doc.title, "INTRAMS 2026 RESOLUTION");
 });
 
+test("a roster-derived audience is accepted", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        targetAudience: "1st Year only",
+      },
+    }),
+  );
+  await doc.validate();
+  assert.equal(doc.activityProposal.targetAudience, "1st Year only");
+});
+
+test("an empty target audience is rejected", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        targetAudience: "   ",
+      },
+    }),
+  );
+
+  await assert.rejects(doc.validate(), (error) => {
+    assert.ok(error.errors["activityProposal.targetAudience"]);
+    return true;
+  });
+});
+
+test("the three audience columns are stored with the composed label", async () => {
+  const doc = new Resolution(
+    baseResolution({
+      activityProposal: {
+        ...baseProposal(),
+        targetAudience: "BSIT 1st Year - BSIT 1-A",
+        targetProgram: "BSIT",
+        targetYearLevel: "1st Year",
+        targetSection: "BSIT 1-A",
+      },
+    }),
+  );
+  await doc.validate();
+  assert.equal(doc.activityProposal.targetProgram, "BSIT");
+  assert.equal(doc.activityProposal.targetYearLevel, "1st Year");
+  assert.equal(doc.activityProposal.targetSection, "BSIT 1-A");
+});
+
+test("audience columns default to empty strings for older records", async () => {
+  const doc = new Resolution(baseResolution());
+  await doc.validate();
+  assert.equal(doc.activityProposal.targetProgram, "");
+  assert.equal(doc.activityProposal.targetYearLevel, "");
+  assert.equal(doc.activityProposal.targetSection, "");
+});
+
 test("new resolutions start with no resubmission lineage", async () => {
   const doc = new Resolution(baseResolution());
   await doc.validate();

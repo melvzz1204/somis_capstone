@@ -4,10 +4,12 @@ import API from "../../api/axios";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
 import FundSourceBreakdown from "./fundSourceBreakdown";
+import { formatCollectionReason } from "../../util/collectionReasons";
 import {
   formatActivityCategory,
   getFundingTotal,
   getFundSources,
+  getRejectionReasonValue,
   getRejectionReview,
   getStatusClass,
   isTerminal,
@@ -59,12 +61,6 @@ const pendingReviewerLabel = {
 
 const matchesView = (status, view) =>
   view === "All" ? true : status === view;
-
-const getReasonValue = (remarks) => {
-  const value = String(remarks || "").trim();
-  if (!value) return "";
-  return REJECTION_REASONS.includes(value) ? value : "Others";
-};
 
 export default function AdminResolutionWorkspace({
   colleges = [],
@@ -399,6 +395,9 @@ export default function AdminResolutionWorkspace({
                           ·{" "}
                           {proposal.duesCollectionCategoryLabel ||
                             proposal.duesCollectionCategory}
+                          {formatCollectionReason(proposal)
+                            ? ` · ${formatCollectionReason(proposal)}`
+                            : ""}
                         </>
                       ) : (
                         <>
@@ -554,7 +553,7 @@ export default function AdminResolutionWorkspace({
                         </label>
                         <select
                           id={`ovpsas-reason-${resolution._id}`}
-                          value={getReasonValue(remarksForms[resolution._id])}
+                          value={getRejectionReasonValue(remarksForms[resolution._id])}
                           onChange={(event) =>
                             handleReasonChange(
                               resolution._id,

@@ -8,12 +8,14 @@ const formatDateTime = (value) =>
       })
     : "Not set";
 
-// Shows the comment left by the reviewer who rejected a resolution so the
-// rest of the signatory chain can read it from a single dialog.
+// Shows the comment left by the reviewer who rejected a submission so the
+// rest of the signatory chain can read it from a single dialog. The same
+// dialog is reused for resolutions and organization documents.
 export default function ResolutionRejectionModal({
   resolution,
   isOpen,
   onClose,
+  subject = "resolution",
 }) {
   if (!isOpen || !resolution) return null;
 
@@ -61,11 +63,13 @@ export default function ResolutionRejectionModal({
                 Rejected by
               </p>
               <p className="mt-1 text-sm font-bold text-slate-800">
-                {rejection.label}
+                {rejection.review.reviewedBy?.name || rejection.label}
               </p>
-              <p className="mt-0.5 text-xs italic text-slate-600">
-                {rejection.review.digitalSignature || "Signature unavailable"}
-              </p>
+              {rejection.review.digitalSignature && (
+                <p className="mt-0.5 text-xs italic text-slate-600">
+                  {rejection.review.digitalSignature}
+                </p>
+              )}
               <p className="mt-0.5 text-[11px] text-slate-500">
                 {formatDateTime(rejection.review.reviewedAt)}
               </p>
@@ -77,7 +81,7 @@ export default function ResolutionRejectionModal({
             </>
           ) : (
             <p className="text-xs text-slate-500">
-              No rejection comment was recorded for this resolution.
+              No rejection comment was recorded for this {subject}.
             </p>
           )}
         </div>

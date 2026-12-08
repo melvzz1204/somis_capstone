@@ -9,10 +9,7 @@ import MobileTabBar from "../mobileTabBar";
 import OrganizationMembers from "./organizationMembers";
 import ResolutionModal from "./resolutionModal";
 import ResolutionList from "./resolutionList";
-import {
-  ActivityPlanIcon,
-  AnnualReportIcon,
-} from "./organizationDocumentIcons";
+import { ActivityPlanIcon, AnnualReportIcon } from "./organizationDocumentIcons";
 import OrganizationDocumentWorkspace from "./organizationDocumentWorkspace";
 import SecretaryEvents from "./secretaryEvents";
 import AttendanceFinesManager from "./attendanceFinesManager";
@@ -505,21 +502,6 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
             </button>
 
             <button
-              onClick={() => selectTab("annual-report")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "annual-report"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
-              }`}
-            >
-              <AnnualReportIcon
-                className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
-              />
-              <span>Accomplishment Report</span>
-              <NavCountBadge count={notificationCounts.annualReport} />
-            </button>
-
-            <button
               onClick={() => selectTab("activity-plan")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "activity-plan"
@@ -532,6 +514,21 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
               />
               <span>Organization Plan</span>
               <NavCountBadge count={notificationCounts.activityPlan} />
+            </button>
+
+            <button
+              onClick={() => selectTab("annual-report")}
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
+                activeTab === "annual-report"
+                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
+                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              }`}
+            >
+              <AnnualReportIcon
+                className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
+              />
+              <span>Accomplishment Report</span>
+              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
 
             <button
@@ -658,18 +655,18 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
               count: notificationCounts.resolutions,
             },
             {
-              id: "annual-report",
-              label: "Accomplishment Report",
-              shortLabel: "Accomp. Report",
-              icon: <AnnualReportIcon />,
-              count: notificationCounts.annualReport,
-            },
-            {
               id: "activity-plan",
               label: "Organization Plan",
               shortLabel: "Org Plan",
               icon: <ActivityPlanIcon />,
               count: notificationCounts.activityPlan,
+            },
+            {
+              id: "annual-report",
+              label: "Accomplishment Report",
+              shortLabel: "Accomp.",
+              icon: <AnnualReportIcon />,
+              count: notificationCounts.annualReport,
             },
             {
               id: "events",
@@ -811,16 +808,18 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
             </div>
           )}
 
-          {activeTab === "annual-report" && (
+          {activeTab === "activity-plan" && (
             <OrganizationDocumentWorkspace
-              documentType="Annual Report"
+              documentType="Activity Plan"
+              canSubmit={true}
               academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
             />
           )}
 
-          {activeTab === "activity-plan" && (
+          {activeTab === "annual-report" && (
             <OrganizationDocumentWorkspace
-              documentType="Activity Plan"
+              documentType="Annual Report"
+              canSubmit={true}
               academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
             />
           )}

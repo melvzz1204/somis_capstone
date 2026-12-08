@@ -1,4 +1,4 @@
-const SIGNATORY_ROLES = ["Faculty Adviser", "Department Dean"];
+export const SIGNATORY_ROLES = ["Faculty Adviser", "Department Dean"];
 
 // Count unique organization people: officers and regular members together,
 // with the adviser and dean excluded. A roster can hold a leftover "Member"

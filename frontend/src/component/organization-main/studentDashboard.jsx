@@ -22,6 +22,10 @@ import {
 import API from "../../api/axios";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import {
+  formatSectionInput,
+  normalizeSection,
+} from "../../util/academicSection";
+import {
   formatCountdown,
   getEventLifecycle,
   lifecycleStyles,
@@ -446,7 +450,7 @@ function AccountPanel({
           <input
             value={form.program || ""}
             onChange={(e) => setForm({ ...form, program: e.target.value })}
-            placeholder="e.g. BS Information Technology"
+            placeholder="BS Information Technology"
             disabled={academicLocked}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             required
@@ -475,8 +479,10 @@ function AccountPanel({
           Section
           <input
             value={form.section || ""}
-            onChange={(e) => setForm({ ...form, section: e.target.value })}
-            placeholder="e.g. BSIT - 3 A"
+            onChange={(e) =>
+              setForm({ ...form, section: formatSectionInput(e.target.value) })
+            }
+            placeholder="BSIT-3A"
             maxLength={50}
             disabled={academicLocked}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
@@ -643,16 +649,25 @@ export default function StudentDashboard({ user: propsUser }) {
         const cacheBust = {
           params: { memberView: "true", _: Date.now() },
         };
-        const [feeResult, paymentResult] = await Promise.allSettled([
-          API.get("/fees", cacheBust),
-          API.get("/payments/mine", cacheBust),
-        ]);
+        const [feeResult, paymentResult, clearanceFeeResult] =
+          await Promise.allSettled([
+            API.get("/fees", cacheBust),
+            API.get("/payments/mine", cacheBust),
+            // Clearance is derived from approved flagged collections, so it
+            // must refresh with dues or an adviser approval would not appear
+            // until the student reloads the dashboard.
+            API.get("/fees/clearance", cacheBust),
+          ]);
         if (!mounted) return;
         if (feeResult.status === "fulfilled") {
           setFees(getVisibleMemberFees(feeResult.value.data));
         }
         if (paymentResult.status === "fulfilled") {
           setPayments(paymentResult.value.data || []);
+        }
+        if (clearanceFeeResult.status === "fulfilled") {
+          setClearanceFees(clearanceFeeResult.value.data || []);
+          setClearanceFeeError("");
         }
       } catch {
         // Keep the existing list if a background refresh fails.
@@ -856,6 +871,7 @@ export default function StudentDashboard({ user: propsUser }) {
   const refreshStudentData = useCallback(async () => {
     const [
       feeResult,
+      clearanceFeeResult,
       paymentResult,
       eventResult,
       meetingResult,
@@ -863,6 +879,7 @@ export default function StudentDashboard({ user: propsUser }) {
       finesResult,
     ] = await Promise.allSettled([
       API.get("/fees", { params: { memberView: "true" } }),
+      API.get("/fees/clearance", { params: { _: Date.now() } }),
       API.get("/payments/mine"),
       API.get("/events"),
       API.get("/meetings"),
@@ -874,6 +891,10 @@ export default function StudentDashboard({ user: propsUser }) {
 
     if (feeResult.status === "fulfilled") {
       setFees(getVisibleMemberFees(feeResult.value.data));
+    }
+    if (clearanceFeeResult.status === "fulfilled") {
+      setClearanceFees(clearanceFeeResult.value.data || []);
+      setClearanceFeeError("");
     }
     if (paymentResult.status === "fulfilled") {
       setPayments(paymentResult.value.data || []);
@@ -1288,8 +1309,6 @@ export default function StudentDashboard({ user: propsUser }) {
     activeAcademicPeriod.academicYear,
     attendanceFines,
   );
-  const isFullyCleared =
-    clearanceSummary.isCleared && !attendanceFineError;
   const pendingClearanceCount =
     clearanceSummary.requirements.filter(
       (requirement) => !requirement.isSatisfied,
@@ -1772,16 +1791,10 @@ export default function StudentDashboard({ user: propsUser }) {
                   </p>
                   <div className="flex items-baseline justify-between">
                     <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                      {isFullyCleared ? "Cleared" : "Pending"}
+                      Not yet available
                     </h2>
-                    <span
-                      className={`text-[11px] px-2 py-0.5 rounded-md font-bold ${
-                        isFullyCleared
-                          ? "text-emerald-800 bg-emerald-50 border border-emerald-200"
-                          : "text-rose-800 bg-rose-50 border border-rose-200"
-                      }`}
-                    >
-                      {isFullyCleared ? "100%" : "Action Needed"}
+                    <span className="text-[11px] px-2 py-0.5 rounded-md font-bold text-slate-700 bg-slate-100 border border-slate-200">
+                      Pending setup
                     </span>
                   </div>
                 </div>
@@ -2298,9 +2311,16 @@ export default function StudentDashboard({ user: propsUser }) {
                         {/* Header & Price */}
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <p className="text-[10px] uppercase tracking-wider font-bold text-[#7A610D]">
-                              {fee.category || "Organization Fee"}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-[10px] uppercase tracking-wider font-bold text-[#7A610D]">
+                                {fee.category || "Dues Collection"}
+                              </p>
+                              {fee.requiresClearance && (
+                                <span className="rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-emerald-800">
+                                  Clearance
+                                </span>
+                              )}
+                            </div>
                             <h4 className="font-bold text-[#4A0E17] text-sm mt-1">
                               {fee.title}
                             </h4>
@@ -2645,9 +2665,17 @@ export default function StudentDashboard({ user: propsUser }) {
                 setAccountError("");
                 try {
                   const formData = new FormData();
-                  Object.entries(accountForm).forEach(([key, value]) =>
-                    formData.append(key, value),
-                  );
+                  Object.entries(accountForm).forEach(([key, value]) => {
+                    const nextValue =
+                      key === "section"
+                        ? normalizeSection(
+                            value,
+                            accountForm.program,
+                            accountForm.yearLevel,
+                          )
+                        : value;
+                    formData.append(key, nextValue);
+                  });
                   if (accountFile) formData.append("avatar", accountFile);
                   const result = await API.put(
                     "/auth/student-account",

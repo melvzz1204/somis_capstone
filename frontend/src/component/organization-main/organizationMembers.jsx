@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { Search } from "lucide-react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { confirmDialog } from "../confirmModal";
 import {
   applySectionPrefix,
+  formatSectionInput,
   getSectionPrefix,
+  normalizeSection,
 } from "../../util/academicSection";
 import MemberAvatar from "./memberAvatar";
 import {
@@ -27,6 +30,10 @@ const OFFICER_ROLES = [
   "Muse",
   "Escort",
 ];
+
+// Positions that can be held by more than one officer. Every other position is
+// single-slot and is grayed out once it is already assigned.
+const MULTI_SLOT_OFFICER_ROLES = ["Business Manager", "Sgt. & Arms"];
 const getTodayDateString = () => {
   const now = new Date();
   const year = now.getFullYear();
@@ -230,15 +237,43 @@ export default function OrganizationMembers({
   const presidentCount = officers.filter(
     (officer) => officer.role === "President",
   ).length;
+
+  // Officers already holding a single-slot position cannot be picked again.
+  // When editing, the current officer's own role stays selectable.
+  const editingOfficerId = String(editingOfficer?._id || "");
+  const occupiedRoles = new Set(
+    officers
+      .filter((officer) => String(officer._id) !== editingOfficerId)
+      .map((officer) => officer.role),
+  );
+  const isRoleTaken = (role) =>
+    !MULTI_SLOT_OFFICER_ROLES.includes(role) && occupiedRoles.has(role);
+  // The officer's current role stays selectable while editing, even when the
+  // roster still holds more than one holder for it.
+  const isRoleOccupied = (role) =>
+    isRoleTaken(role) && role !== formData.role;
+  const firstAvailableOfficerRole =
+    OFFICER_ROLES.find((role) => !isRoleTaken(role)) ||
+    MULTI_SLOT_OFFICER_ROLES[0];
   const fetchMembers = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage("");
     try {
       const data = await API.get("/orgmembers");
       const roster = Array.isArray(data) ? data : [];
-      const filteredRoster = roster.filter((member) =>
-        isMemberDirectory ? member.role === "Member" : member.role !== "Member",
-      );
+      const roleRank = (role) => {
+        const index = OFFICER_ROLES.indexOf(String(role || "").trim());
+        return index === -1 ? OFFICER_ROLES.length : index;
+      };
+      const filteredRoster = roster
+        .filter((member) =>
+          isMemberDirectory ? member.role === "Member" : member.role !== "Member",
+        )
+        .sort(
+          (left, right) =>
+            roleRank(left.role) - roleRank(right.role) ||
+            String(left.name || "").localeCompare(String(right.name || "")),
+        );
 
       setOfficers(filteredRoster);
       setSelectedMemberId(filteredRoster[0]?._id || "");
@@ -318,7 +353,7 @@ export default function OrganizationMembers({
       year: "1st Year",
       program: isMemberDirectory ? defaultProgram : "",
       section: isMemberDirectory ? defaultSection : "",
-      role: isMemberDirectory ? "Member" : OFFICER_ROLES[0],
+      role: isMemberDirectory ? "Member" : firstAvailableOfficerRole,
     });
     setAvatarFile(null);
     setAvatarPreview(null);
@@ -587,7 +622,7 @@ export default function OrganizationMembers({
         "role",
         isMemberDirectory && canManageMembers
           ? "Member"
-          : formData.role || OFFICER_ROLES[0],
+          : formData.role || firstAvailableOfficerRole,
       );
       payload.append(
         "idNumber",
@@ -607,7 +642,9 @@ export default function OrganizationMembers({
       );
       payload.append(
         "section",
-        isFacultySignatory ? "" : formData.section || "",
+        isFacultySignatory
+          ? ""
+          : normalizeSection(formData.section, formData.program, formData.year),
       );
 
       const orgId = org?._id || user?.organization?._id || user?._id;
@@ -901,7 +938,7 @@ export default function OrganizationMembers({
                         <p className="font-bold text-slate-900 text-sm">
                           {officer.name}
                         </p>
-                        {!isMemberDirectory && officer.hasAccount && (
+                        {!isMemberDirectory && officer.hasOfficerAccount && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold rounded-md">
                             <ShieldCheckIcon className="w-3 h-3" />
                             Account Active
@@ -1016,7 +1053,7 @@ export default function OrganizationMembers({
                       onKeyDown={(e) => {
                         if (e.key === "Enter") handleStudentLookup(e);
                       }}
-                      placeholder="Type name, email, o student ID… (live)"
+                      placeholder="Type name, email, or student ID…"
                       autoComplete="off"
                       className="flex-1 px-3 py-2 border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] font-medium text-slate-800"
                     />
@@ -1025,9 +1062,14 @@ export default function OrganizationMembers({
                       onClick={handleStudentLookup}
                       disabled={isLookingUp}
                       title="Exact lookup (email / ID)"
-                      className="px-3 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold rounded-lg disabled:opacity-50 shrink-0 cursor-pointer"
+                      aria-label="Search registered student member"
+                      className="inline-flex items-center justify-center px-3 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold rounded-lg disabled:opacity-50 shrink-0 cursor-pointer"
                     >
-                      {isLookingUp ? "…" : "Go"}
+                      {isLookingUp ? (
+                        "…"
+                      ) : (
+                        <Search className="h-4 w-4" aria-hidden="true" />
+                      )}
                     </button>
                   </div>
                   {isLookingUp && (
@@ -1133,11 +1175,15 @@ export default function OrganizationMembers({
                   {isEditingPresident && (
                     <option value="President">President</option>
                   )}
-                  {OFFICER_ROLES.map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
+                  {OFFICER_ROLES.map((role) => {
+                    const unavailable = isRoleOccupied(role);
+                    return (
+                      <option key={role} value={role} disabled={unavailable}>
+                        {role}
+                        {unavailable ? " (already assigned)" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
                 )}
               </div>
@@ -1151,10 +1197,10 @@ export default function OrganizationMembers({
                 )}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                   {[
-                    ["surname", "Surname", "e.g. Dela Cruz", true],
-                    ["firstName", "First Name", "e.g. Juan", true],
-                    ["middleInitial", "M.I.", "e.g. P.", false],
-                    ["suffix", "Suffix", "e.g. Jr.", false],
+                    ["surname", "Surname", "Dela Cruz", true],
+                    ["firstName", "First Name", "Juan", true],
+                    ["middleInitial", "M.I.", "P.", false],
+                    ["suffix", "Suffix", "Jr.", false],
                   ].map(([field, label, placeholder, required]) => (
                     <label key={field} className="block">
                       <span className="block mb-1 font-bold text-slate-700">
@@ -1190,7 +1236,7 @@ export default function OrganizationMembers({
                   type="email"
                   required
                   readOnly={isEditingPresident}
-                  placeholder="e.g. juan@marsu.edu.ph"
+                  placeholder="juan@marsu.edu.ph"
                   value={formData.email}
                   onChange={(e) =>
                     setFormData({ ...formData, email: e.target.value })
@@ -1215,11 +1261,14 @@ export default function OrganizationMembers({
                     type="text"
                     placeholder={
                       getSectionPrefix(formData.program, formData.year) ||
-                      "e.g. BSIS - 2 A"
+                      "BSIS-2A"
                     }
                     value={formData.section}
                     onChange={(e) =>
-                      setFormData({ ...formData, section: e.target.value })
+                      setFormData({
+                        ...formData,
+                        section: formatSectionInput(e.target.value),
+                      })
                     }
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] font-medium text-slate-800"
                   />
@@ -1231,11 +1280,13 @@ export default function OrganizationMembers({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
-                      ID Number
+                      ID Number{" "}
+                      <span className="font-normal text-slate-400">
+                        (202645874)
+                      </span>
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. 20-12345"
                       value={formData.idNumber}
                       onChange={(e) =>
                         setFormData({ ...formData, idNumber: e.target.value })

@@ -3,6 +3,7 @@ const StudentProfile = require("../models/studentProfile");
 const Organization = require("../models/OrganizationModels");
 const College = require("../models/College");
 const Member = require("../models/MemberOrganization");
+const { normalizeSection } = require("../util/academicSection");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -107,7 +108,11 @@ exports.registerStudent = async (req, res) => {
     }
 
     const normalizedProgram = String(program || "").trim();
-    const normalizedSection = String(section || "").trim();
+    const normalizedSection = normalizeSection(
+      section,
+      normalizedProgram,
+      yearLevel,
+    );
     const selectedCollege = await College.findOne({ name: college });
     const isRegisteredProgram = selectedCollege?.programs.some(
       (registeredProgram) =>
@@ -123,7 +128,7 @@ exports.registerStudent = async (req, res) => {
 
     if (!normalizedSection) {
       return res.status(400).json({
-        message: "Student section is required (for example, BSIT 3B).",
+        message: "Student section is required (for example, BSIT-3B).",
       });
     }
 
@@ -474,7 +479,13 @@ exports.updateStudentAccount = async (req, res) => {
       return res.status(400).json({ message: "Program/Course is required." });
     }
     const normalizedSection =
-      section !== undefined ? String(section).trim() : undefined;
+      section !== undefined
+        ? normalizeSection(
+            section,
+            normalizedProgram ?? profile.program,
+            yearLevel !== undefined ? yearLevel : profile.yearLevel,
+          )
+        : undefined;
     if (normalizedSection === "") {
       return res.status(400).json({ message: "Section is required." });
     }

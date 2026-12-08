@@ -4,10 +4,12 @@ import API from "../../api/axios";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
 import FundSourceBreakdown from "./fundSourceBreakdown";
+import { formatCollectionReason } from "../../util/collectionReasons";
 import {
   formatActivityCategory,
   getFundingTotal,
   getFundSources,
+  getRejectionReasonValue,
   getRejectionReview,
   getStatusClass,
   REJECTION_REASONS,
@@ -91,12 +93,6 @@ const reviewHistory = [
   ["directorReview", "Director"],
   ["ovpsasReview", "OVPSAS"],
 ];
-
-const getReasonValue = (remarks) => {
-  const value = String(remarks || "").trim();
-  if (!value) return "";
-  return REJECTION_REASONS.includes(value) ? value : "Others";
-};
 
 export default function ResolutionReview({
   resolutions,
@@ -421,6 +417,17 @@ export default function ResolutionReview({
                       {formatCurrency(proposal.totalBudgetAllocation)}
                     </dd>
                   </div>
+                  {proposal.proposalType === "collection" &&
+                    formatCollectionReason(proposal) && (
+                      <div>
+                        <dt className="font-semibold text-slate-400">
+                          Reason for Collection
+                        </dt>
+                        <dd className="mt-0.5 font-bold text-slate-700">
+                          {formatCollectionReason(proposal)}
+                        </dd>
+                      </div>
+                    )}
                 </dl>
 
                 {proposal.requiresFeeCollection &&
@@ -541,7 +548,7 @@ export default function ResolutionReview({
                         </label>
                         <select
                           id={`reject-reason-${resolution._id}`}
-                          value={getReasonValue(
+                          value={getRejectionReasonValue(
                             reviewForms[resolution._id]?.remarks,
                           )}
                           onChange={(event) =>

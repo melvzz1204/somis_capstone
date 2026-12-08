@@ -9,4 +9,5 @@ dist/
 
 # Runtime uploads and logs
 backend/uploads/
+backend/backups/
 *.log

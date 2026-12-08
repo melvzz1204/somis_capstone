@@ -1087,6 +1087,11 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                                   ? "Adviser Rejected"
                                   : "Pending Adviser Approval"}
                           </span>
+                          {fee.requiresClearance && (
+                            <span className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-700">
+                              Clearance
+                            </span>
+                          )}
                         </div>
                         <DueDateNotice fee={fee} />
                       </div>
@@ -1207,6 +1212,20 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                               <span className="font-bold text-slate-700">
                                 {fee.academicYear}{" "}
                                 {fee.semester ? `(${fee.semester})` : ""}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span>Clearance requirement:</span>
+                              <span
+                                className={`font-bold ${
+                                  fee.requiresClearance
+                                    ? "text-sky-700"
+                                    : "text-slate-500"
+                                }`}
+                              >
+                                {fee.requiresClearance
+                                  ? "Required"
+                                  : "Not required"}
                               </span>
                             </div>
                             <div className="flex items-center justify-between text-amber-700 font-bold">

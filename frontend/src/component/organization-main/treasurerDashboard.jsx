@@ -15,15 +15,13 @@ import DueDateNotice from "./dueDateNotice";
 import { getDuesApprovalState } from "../../util/feeApproval";
 import StatementUploadModal from "./StatementUploadModal";
 import TreasurerPaymentAudit from "./TreasurerPaymentAudit";
+import TreasurerReports from "./treasurerReports";
 import {
   formatAcademicPeriod,
   getEffectiveAcademicPeriod,
 } from "../../util/academicPeriod";
 import CashPaymentModal from "./CashPaymentModal";
-import {
-  ActivityPlanIcon,
-  AnnualReportIcon,
-} from "./organizationDocumentIcons";
+import { ActivityPlanIcon } from "./organizationDocumentIcons";
 import OrganizationDocumentWorkspace from "./organizationDocumentWorkspace";
 import MeetingList from "./meetingList";
 import EWalletSettings from "./eWalletSettings";
@@ -114,6 +112,19 @@ const formatAmountInput = (value) => {
 const parseAmountInput = (value) =>
   Number(String(value ?? "").replace(/,/g, "")) || 0;
 
+// Older plans may only hold the itemized breakdown, so fall back to its sum
+// when the stored project total is still zero.
+const getPlanProjectBudget = (project = {}) => {
+  const stored = Number(project.budgetAmount || 0);
+  if (stored > 0) return stored;
+  return Array.isArray(project.budgetItems)
+    ? project.budgetItems.reduce(
+        (sum, item) => sum + Number(item?.amount || 0),
+        0,
+      )
+    : 0;
+};
+
 const getRepaymentMaxAmount = (borrowing, editing) => {
   if (!borrowing) return 0;
   const principal = Number(borrowing.principal || 0);
@@ -125,6 +136,14 @@ const getRepaymentMaxAmount = (borrowing, editing) => {
   return Math.max(0, Math.round(max * 100) / 100);
 };
 
+// Use the local calendar date so an early-morning entry in the Philippines is
+// not recorded against the previous (UTC) day.
+const getTodayISODate = () => {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().split("T")[0];
+};
+
 const createEmptyExpenseForm = () => ({
   title: "",
   type: "expense",
@@ -132,7 +151,7 @@ const createEmptyExpenseForm = () => ({
   amount: "",
   fundingFeeId: "",
   fundingBorrowingId: "",
-  date: new Date().toISOString().split("T")[0],
+  date: getTodayISODate(),
   reference: "",
   receipt: null,
 });
@@ -284,13 +303,8 @@ const FileTextIcon = ({ className = "w-4 h-4" }) => (
   </svg>
 );
 
-// Dynamic Budget Allocation Limits
+// Expense pagination for the ledger table.
 const EXPENSE_PAGE_SIZE = 10;
-
-const BUDGET_LIMITS = {
-  "Events & Logistics": 15000,
-  "Operational Supplies": 5000,
-};
 function FeeCard({
   fee,
   idx,
@@ -373,6 +387,11 @@ function FeeCard({
             >
               {approval.label}
             </span>
+            {fee.requiresClearance && (
+              <span className="text-[10px] font-bold px-2 py-1 rounded-lg border border-sky-200 bg-sky-50 text-sky-700">
+                Clearance
+              </span>
+            )}
             {approval.isRejected && approval.hasComment && (
               <button
                 type="button"
@@ -584,8 +603,8 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     setActiveTab(tab);
     if (tab === "meetings") markAllViewed();
     if (tab === "fees") markNotificationsSeen("dues");
-    if (tab === "annual-report") markNotificationsSeen("annualReport");
     if (tab === "activity-plan") markNotificationsSeen("activityPlan");
+    if (tab === "budgets") refreshPlanStatus();
   };
 
   // Modals & Form State
@@ -618,6 +637,13 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   const [transactions, setTransactions] = useState([]);
   const [borrowings, setBorrowings] = useState([]);
   const [feeDrives, setFeeDrives] = useState([]);
+  // The approved Organization Plan supplies the budget lines for the Budget
+  // Allocations tab; the tracker never invents its own limits.
+  const [planStatus, setPlanStatus] = useState({
+    approved: false,
+    plan: null,
+    academicYear: "",
+  });
   const [selectedArchivedFeeIds, setSelectedArchivedFeeIds] = useState([]);
   const [expandedFeeIds, setExpandedFeeIds] = useState(() => new Set());
   const [feeView, setFeeView] = useState("active");
@@ -657,13 +683,19 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     const fetchTreasuryData = async () => {
       setTransactions([]);
       setFeeDrives([]);
-      const [transactionsResult, feesResult, rosterResult, borrowingsResult] =
-        await Promise.allSettled([
-          API.get(orgId ? `/transactions?org=${orgId}` : "/transactions"),
-          API.get("/fees", { params: { includeArchived: "true" } }),
-          API.get("/orgmembers"),
-          API.get("/borrowings"),
-        ]);
+      const [
+        transactionsResult,
+        feesResult,
+        rosterResult,
+        borrowingsResult,
+        planStatusResult,
+      ] = await Promise.allSettled([
+        API.get(orgId ? `/transactions?org=${orgId}` : "/transactions"),
+        API.get("/fees", { params: { includeArchived: "true" } }),
+        API.get("/orgmembers"),
+        API.get("/borrowings"),
+        API.get("/organization-documents/plan-status"),
+      ]);
 
       if (!isActive) return;
 
@@ -707,6 +739,21 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
         );
         setBorrowings([]);
       }
+
+      if (planStatusResult.status === "fulfilled") {
+        const data = planStatusResult.value?.data || {};
+        setPlanStatus({
+          approved: Boolean(data.approved),
+          plan: data.plan || null,
+          academicYear: String(data.academicYear || ""),
+        });
+      } else {
+        console.error(
+          "Failed to fetch the organization plan budget:",
+          planStatusResult.reason,
+        );
+        setPlanStatus({ approved: false, plan: null, academicYear: "" });
+      }
     };
 
     fetchTreasuryData();
@@ -720,6 +767,22 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     setIsFeeModalOpen(false);
     setEditingFee(null);
     setActiveTab("fees");
+  };
+
+  // Refetch the plan when the Budget Allocations tab opens so a freshly
+  // approved plan shows without a full reload.
+  const refreshPlanStatus = async () => {
+    try {
+      const response = await API.get("/organization-documents/plan-status");
+      const data = response?.data || {};
+      setPlanStatus({
+        approved: Boolean(data.approved),
+        plan: data.plan || null,
+        academicYear: String(data.academicYear || ""),
+      });
+    } catch (error) {
+      console.error("Failed to refresh the organization plan budget:", error);
+    }
   };
 
   const openFeeLedger = (fee) => {
@@ -919,6 +982,16 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     (sum, fee) => sum + Number(fee.availableAmount || 0),
     0,
   );
+  // Expected is the target for each collection, not cash on hand, so it stays
+  // out of the available balance.
+  const totalExpected = feeDrives.reduce(
+    (sum, fee) => sum + Number(fee.expectedCollection || 0),
+    0,
+  );
+  const totalUncollected = feeDrives.reduce(
+    (sum, fee) => sum + Number(fee.remainingAmount || 0),
+    0,
+  );
 
   const totalExpense = transactions
     .filter(
@@ -1016,29 +1089,24 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     repaymentEditing,
   );
 
-  // Category Expense Calculations
-  const getCategorySpent = (categoryName) => {
-    return transactions
-      .filter(
-        (t) =>
-          t.category === categoryName &&
-          t.type === "expense" &&
-          (t.status === "Approved" || !t.status),
-      )
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  };
-
-  const eventsSpent = getCategorySpent("Events & Logistics");
-  const eventsPercent = Math.min(
-    100,
-    Math.round((eventsSpent / BUDGET_LIMITS["Events & Logistics"]) * 100),
-  );
-
-  const opsSpent = getCategorySpent("Operational Supplies");
-  const opsPercent = Math.min(
-    100,
-    Math.round((opsSpent / BUDGET_LIMITS["Operational Supplies"]) * 100),
-  );
+  // Budget figures come from the approved Organization Plan. Disbursements are
+  // compared against the plan total until expenses are tagged per project.
+  const planDocument = planStatus.plan || null;
+  const planProjects = Array.isArray(planDocument?.plan?.projects)
+    ? planDocument.plan.projects
+    : [];
+  const planTotalBudget =
+    Number(planDocument?.totalBudget || 0) ||
+    planProjects.reduce(
+      (sum, project) => sum + getPlanProjectBudget(project),
+      0,
+    );
+  const planSpent = totalExpense;
+  const planRemaining = Math.max(0, planTotalBudget - planSpent);
+  const planUtilization =
+    planTotalBudget > 0
+      ? Math.min(100, Math.round((planSpent / planTotalBudget) * 100))
+      : 0;
 
   // Filtered Ledger List
   const normalizedExpenseSearch = searchQuery.trim().toLowerCase();
@@ -1146,7 +1214,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
       ),
       date: transaction.date
         ? String(transaction.date).split("T")[0]
-        : new Date().toISOString().split("T")[0],
+        : getTodayISODate(),
       reference: transaction.reference || "",
     });
     setIsTransactionModalOpen(true);
@@ -1162,13 +1230,23 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   const handleTransactionSubmit = async (e) => {
     e.preventDefault();
     const amount = parseAmountInput(transactionForm.amount);
+    const hasReceipt = Boolean(
+      transactionForm.receipt || editingExpense?.receiptImageUrl,
+    );
     if (
       !transactionForm.title ||
+      !transactionForm.reference.trim() ||
+      !hasReceipt ||
       !Number.isFinite(amount) ||
       amount <= 0 ||
       !(transactionForm.fundingFeeId || transactionForm.fundingBorrowingId)
     ) {
-      showToast("Complete the required fields.", "error");
+      showToast(
+        hasReceipt
+          ? "Complete the required fields."
+          : "Attach the official receipt image.",
+        "error",
+      );
       return;
     }
     const maxAmount = transactionForm.fundingBorrowingId
@@ -1455,6 +1533,20 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
             </button>
 
             <button
+              onClick={() => setActiveTab("reports")}
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
+                activeTab === "reports"
+                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
+                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              }`}
+            >
+              <FileTextIcon
+                className={`w-4 h-4 ${activeTab === "reports" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
+              />
+              <span>Reports</span>
+            </button>
+
+            <button
               onClick={() => setActiveTab("budgets")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "budgets"
@@ -1481,21 +1573,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               />
               <span>Meetings</span>
               <NavCountBadge count={unreadMeetingCount} />
-            </button>
-
-            <button
-              onClick={() => selectTab("annual-report")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "annual-report"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
-              }`}
-            >
-              <AnnualReportIcon
-                className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
-              />
-              <span>Accomplishment Report</span>
-              <NavCountBadge count={notificationCounts.annualReport} />
             </button>
 
             <button
@@ -1592,19 +1669,17 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               shortLabel: "Verify",
               icon: <ShieldCheckIcon className="w-4 h-4" />,
             },
+            {
+              id: "reports",
+              label: "Reports",
+              icon: <FileTextIcon />,
+            },
             { id: "budgets", label: "Budgets", icon: <PieChartIcon /> },
             {
               id: "meetings",
               label: "Meetings",
               icon: <MeetingIcon />,
               count: unreadMeetingCount > 0 ? unreadMeetingCount : undefined,
-            },
-            {
-              id: "annual-report",
-              label: "Accomplishment Report",
-              shortLabel: "Accomp. Report",
-              icon: <AnnualReportIcon />,
-              count: notificationCounts.annualReport,
             },
             {
               id: "activity-plan",
@@ -1715,8 +1790,9 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         Budget Utilization Status
                       </p>
                       <p className="text-slate-500">
-                        Events & Logistics is currently running at{" "}
-                        {eventsPercent}% allocated capacity.
+                        {planStatus.approved && planTotalBudget > 0
+                          ? `The approved AY ${planStatus.academicYear || activePeriod.academicYear} plan is at ${planUtilization}% (₱${formatPeso(planSpent)} of ₱${formatPeso(planTotalBudget)}).`
+                          : `No approved Organization Plan budget for AY ${planStatus.academicYear || activePeriod.academicYear} yet.`}
                       </p>
                     </div>
                   </div>
@@ -2147,7 +2223,10 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-black text-slate-600">
-                      Collections available: ₱{formatPeso(totalAvailable)}
+                      Expected collections: ₱{formatPeso(totalExpected)}
+                    </span>
+                    <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-black text-amber-800">
+                      Still to collect: ₱{formatPeso(totalUncollected)}
                     </span>
                     <span className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[10px] font-black text-violet-700">
                       Borrowed funds available: ₱
@@ -2197,12 +2276,20 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                                 </p>
                               </div>
                             </div>
-                            <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                            <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-4">
+                              <div>
+                                <p className="font-bold uppercase text-slate-400">
+                                  Expected
+                                </p>
+                                <p className="mt-0.5 font-bold text-slate-700">
+                                  ₱{formatPeso(fee.expectedCollection)}
+                                </p>
+                              </div>
                               <div>
                                 <p className="font-bold uppercase text-slate-400">
                                   Collected
                                 </p>
-                                <p className="mt-0.5 font-bold text-slate-700">
+                                <p className="mt-0.5 font-bold text-emerald-700">
                                   ₱{formatPeso(fee.collectedAmount)}
                                 </p>
                               </div>
@@ -2722,64 +2809,158 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
           )}
 
           {/* TAB CONTENT 5: BUDGET ALLOCATIONS */}
+          {activeTab === "reports" && (
+            <TreasurerReports
+              orgName={orgName}
+              organization={currentOrg}
+              activePeriod={activePeriod}
+              transactions={transactions}
+              fees={feeDrives}
+              borrowings={borrowings}
+              currentUser={currentUser}
+              roster={organizationRoster}
+              planStatus={planStatus}
+            />
+          )}
+
           {activeTab === "budgets" && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-6">
                 <div className="border-b border-slate-100 pb-3">
                   <h3 className="text-base font-bold text-[#4A0E17]">
-                    Dynamic Budget Tracker
+                    Organization Plan Budget
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Live monitoring of disbursements calculated against preset
-                    category limits.
+                    Budget lines come from the approved Organization Plan
+                    projects for the current academic year.
                   </p>
                 </div>
 
-                <div className="space-y-5 text-xs">
-                  <div className="space-y-2 bg-slate-50/60 p-4 rounded-xl border border-slate-200/60">
-                    <div className="flex justify-between font-bold">
-                      <span className="text-slate-800">Events & Logistics</span>
-                      <span className="text-[#4A0E17]">
-                        ₱{eventsSpent.toLocaleString("en-PH")} / ₱
-                        {BUDGET_LIMITS["Events & Logistics"].toLocaleString(
-                          "en-PH",
-                        )}
-                      </span>
-                    </div>
-                    <div className="w-full h-2.5 bg-slate-200/80 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[#4A0E17] rounded-full transition-all duration-500"
-                        style={{ width: `${eventsPercent}%` }}
-                      ></div>
-                    </div>
-                    <p className="text-[10px] text-slate-400 text-right">
-                      {eventsPercent}% utilized
+                {!planStatus.approved || !planDocument ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
+                    <p className="text-xs font-bold text-slate-600">
+                      No approved Organization Plan for AY{" "}
+                      {planStatus.academicYear || activePeriod.academicYear} yet.
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      The budget tracker activates once the plan is fully
+                      approved.
                     </p>
                   </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Total budget
+                        </p>
+                        <p className="mt-1 text-sm font-black text-[#4A0E17]">
+                          ₱{formatPeso(planTotalBudget)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Disbursements
+                        </p>
+                        <p className="mt-1 text-sm font-black text-slate-800">
+                          ₱{formatPeso(planSpent)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Remaining
+                        </p>
+                        <p
+                          className={`mt-1 text-sm font-black ${
+                            planRemaining > 0
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }`}
+                        >
+                          ₱{formatPeso(planRemaining)}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Utilization
+                        </p>
+                        <p className="mt-1 text-sm font-black text-[#7A610D]">
+                          {planUtilization}%
+                        </p>
+                      </div>
+                    </div>
 
-                  <div className="space-y-2 bg-slate-50/60 p-4 rounded-xl border border-slate-200/60">
-                    <div className="flex justify-between font-bold">
-                      <span className="text-slate-800">
-                        Operational Supplies
-                      </span>
-                      <span className="text-[#7A610D]">
-                        ₱{opsSpent.toLocaleString("en-PH")} / ₱
-                        {BUDGET_LIMITS["Operational Supplies"].toLocaleString(
-                          "en-PH",
-                        )}
-                      </span>
+                    <div className="space-y-2 bg-slate-50/60 p-4 rounded-xl border border-slate-200/60">
+                      <div className="flex justify-between font-bold">
+                        <span className="text-slate-800">
+                          Budget utilization
+                        </span>
+                        <span className="text-[#4A0E17]">
+                          ₱{formatPeso(planSpent)} / ₱
+                          {formatPeso(planTotalBudget)}
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-200/80 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            planUtilization >= 100
+                              ? "bg-rose-600"
+                              : "bg-[#4A0E17]"
+                          }`}
+                          style={{ width: `${planUtilization}%` }}
+                        ></div>
+                      </div>
+                      <p className="text-[10px] text-slate-400 text-right">
+                        {planUtilization}% utilized
+                      </p>
                     </div>
-                    <div className="w-full h-2.5 bg-slate-200/80 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[#D4AF37] rounded-full transition-all duration-500"
-                        style={{ width: `${opsPercent}%` }}
-                      ></div>
+
+                    <div className="space-y-2">
+                      <p className="text-[10px] font-black uppercase tracking-wide text-slate-400">
+                        Plan projects ({planProjects.length})
+                      </p>
+                      {planProjects.length === 0 ? (
+                        <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center text-[11px] font-semibold text-slate-400">
+                          The approved plan has no projects.
+                        </p>
+                      ) : (
+                        <div className="overflow-hidden rounded-xl border border-slate-200">
+                          <div className="divide-y divide-slate-100">
+                            {planProjects.map((project, index) => {
+                              const titleLine = String(
+                                project.title || "",
+                              ).split("\n")[0];
+                              return (
+                                <div
+                                  key={project._id || index}
+                                  className="flex items-start justify-between gap-3 px-3 py-2.5"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-slate-800">
+                                      {project.programService || titleLine}
+                                    </p>
+                                    {project.programService && titleLine && (
+                                      <p className="mt-0.5 truncate text-[10px] text-slate-400">
+                                        {titleLine}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <p className="shrink-0 text-xs font-black text-[#4A0E17]">
+                                    ₱{formatPeso(getPlanProjectBudget(project))}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      <p className="text-[10px] text-slate-400">
+                        Per-project utilization follows once expenses are
+                        tagged to plan projects.
+                      </p>
                     </div>
-                    <p className="text-[10px] text-slate-400 text-right">
-                      {opsPercent}% utilized
-                    </p>
-                  </div>
-                </div>
+                  </>
+                )}
               </div>
 
               <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">
@@ -2798,16 +2979,10 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
           {activeTab === "meetings" && <MeetingList />}
 
-          {activeTab === "annual-report" && (
-            <OrganizationDocumentWorkspace
-              documentType="Annual Report"
-              academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
-            />
-          )}
-
           {activeTab === "activity-plan" && (
             <OrganizationDocumentWorkspace
               documentType="Activity Plan"
+              canSubmit={false}
               academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
             />
           )}
@@ -3219,7 +3394,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     <p className="mt-0.5 text-[11px] text-rose-100/70">
                       {editingExpense
                         ? "Update the expense details. Saving sends it back to adviser review."
-                        : "Log an organization disbursement. You can attach the receipt now or later."}
+                        : "Log an organization disbursement with its OR number and official receipt."}
                     </p>
                   </div>
                 </div>
@@ -3317,7 +3492,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         <input
                           type="text"
                           required
-                          placeholder="e.g. General Assembly Refreshments"
+                          placeholder="General Assembly Refreshments"
                           value={transactionForm.title}
                           onChange={(e) =>
                             setTransactionForm({
@@ -3381,11 +3556,13 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
                           <label className="mb-1.5 block font-bold text-slate-700">
-                            Reference / OR No. (optional)
+                            Reference / OR No.{" "}
+                            <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="text"
-                            placeholder="e.g. OR-9901"
+                            required
+                            placeholder="OR-9901"
                             value={transactionForm.reference}
                             onChange={(e) =>
                               setTransactionForm({
@@ -3395,13 +3572,22 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                             }
                             className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
                           />
+                          <p className="mt-1 text-[9px] text-slate-400">
+                            {editingExpense
+                              ? "Enter the OR number tied to this expense."
+                              : "Enter the OR number issued for this disbursement."}
+                          </p>
                         </div>
                         <div>
                           <label className="mb-1.5 block font-bold text-slate-700">
-                            Receipt image (optional)
+                            Receipt image{" "}
+                            {!editingExpense?.receiptImageUrl && (
+                              <span className="text-rose-600">*</span>
+                            )}
                           </label>
                           <input
                             type="file"
+                            required={!editingExpense?.receiptImageUrl}
                             accept="image/jpeg,image/png,image/webp"
                             onChange={(e) =>
                               setTransactionForm({
@@ -3414,28 +3600,16 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                           <p className="mt-1 text-[9px] text-slate-400">
                             {editingExpense?.receiptImageUrl
                               ? "The current receipt is kept unless you upload a new image."
-                              : "Attach it now or upload it later from the ledger."}
+                              : "Attach the official receipt image for this disbursement."}
                           </p>
                         </div>
-                        <div>
-                          <label className="mb-1.5 block font-bold text-slate-700">
-                            Transaction Date{" "}
-                            <span className="text-rose-600">*</span>
-                          </label>
-                          <input
-                            type="date"
-                            required
-                            value={transactionForm.date}
-                            onChange={(e) =>
-                              setTransactionForm({
-                                ...transactionForm,
-                                date: e.target.value,
-                              })
-                            }
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
-                          />
-                        </div>
                       </div>
+
+                      <p className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[10px] font-semibold text-slate-500">
+                        {editingExpense
+                          ? "The original recorded date and time stay unchanged."
+                          : "The current date and time will be recorded automatically."}
+                      </p>
                     </div>
                   </section>
               </div>

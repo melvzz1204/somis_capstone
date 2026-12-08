@@ -25,7 +25,7 @@ function MeetingDetailModal({
 }) {
   if (!meeting) return null;
 
-  const { joined = false, joinCount = 0, joinNames = [] } = joinState || {};
+  const { joined = false, joinCount = 0 } = joinState || {};
   const presentCount = meeting.presentCount ?? 0;
 
   return (
@@ -124,23 +124,17 @@ function MeetingDetailModal({
 
           <div>
             <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Who&apos;s joining ({joinCount})
+              Who&apos;s joining
             </p>
             {joinCount === 0 ? (
               <p className="mt-1.5 text-xs text-slate-400">
                 No one has joined yet. Be the first!
               </p>
             ) : (
-              <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-3">
-                {joinNames.map((name, index) => (
-                  <p
-                    key={`${name}-${index}`}
-                    className="text-xs font-medium text-slate-700"
-                  >
-                    ✓ {name}
-                  </p>
-                ))}
-              </div>
+              <p className="mt-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
+                {joinCount} {joinCount === 1 ? "member has" : "members have"}{" "}
+                joined
+              </p>
             )}
             {isPast && presentCount > 0 && (
               <p className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">

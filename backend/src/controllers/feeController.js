@@ -392,6 +392,8 @@ const normalizeFeeFields = (body = {}) => {
     targetYearLevel,
     dueDate: parsedDueDate,
     description: String(body.description || "").trim(),
+    requiresClearance:
+      body.requiresClearance === true || body.requiresClearance === "true",
   };
 };
 
@@ -528,7 +530,7 @@ const createFee = async (req, res) => {
         _id: resolutionId,
         org: targetOrgId,
       }).select(
-        "status resolutionNumber adviserReview activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount",
+        "status resolutionNumber adviserReview activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel",
       );
     } catch (_error) {
       resolution = null;
@@ -783,13 +785,16 @@ const getClearanceFees = async (req, res) => {
       studentProfile?.studentIdNumber || "",
     ).trim();
     const scopedOrganizationIds = await getMemberOrganizationIds(orgId);
+    // Clearance is annual, so every collection in the academic year counts,
+    // not only the current semester.
+    const currentPeriod = await getCurrentAcademicPeriod();
     const fees = await Fee.find({
       org: { $in: scopedOrganizationIds },
       approvalStatus: { $in: ["approved", null] },
-      ...getAcademicPeriodFilter(await getCurrentAcademicPeriod()),
+      academicYear: currentPeriod.academicYear,
     })
       .select(
-        "title category amount academicYear semester status targetYearLevel targetMembers",
+        "title category amount academicYear semester status targetYearLevel targetMembers requiresClearance",
       )
       .sort({ createdAt: -1 })
       .lean();
@@ -817,6 +822,7 @@ const getClearanceFees = async (req, res) => {
         academicYear: fee.academicYear,
         semester: fee.semester,
         status: fee.status,
+        requiresClearance: Boolean(fee.requiresClearance),
         applicableToStudent,
       };
     });
@@ -861,7 +867,7 @@ const updateFee = async (req, res) => {
     if (resolutionRef) {
       try {
         const resolution = await Resolution.findById(resolutionRef).select(
-          "activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount",
+          "activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel",
         );
         duesPlan = getDuesPlanFromResolution(resolution);
       } catch (_error) {
@@ -1389,6 +1395,7 @@ module.exports = {
   getDuesPlanFromResolution,
   withDuesPlanFields,
   withAcademicPeriodFields,
+  normalizeFeeFields,
   canBypassAcademicPeriod,
   getVerifiedPaymentAmount,
   archiveFee,

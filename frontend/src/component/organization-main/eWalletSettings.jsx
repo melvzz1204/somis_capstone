@@ -115,7 +115,7 @@ export default function EWalletSettings({ org }) {
             <input
               value={gcashNumber}
               onChange={(event) => setGcashNumber(event.target.value)}
-              placeholder="e.g. 09171234567"
+              placeholder="09171234567"
               inputMode="numeric"
               className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-medium text-slate-800 focus:border-[#4A0E17] focus:outline-none"
             />
@@ -125,7 +125,7 @@ export default function EWalletSettings({ org }) {
             <input
               value={paymayaNumber}
               onChange={(event) => setPaymayaNumber(event.target.value)}
-              placeholder="e.g. 09181234567"
+              placeholder="09181234567"
               inputMode="numeric"
               className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-medium text-slate-800 focus:border-[#4A0E17] focus:outline-none"
             />

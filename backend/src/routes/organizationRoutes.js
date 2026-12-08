@@ -10,6 +10,7 @@ const Member = require("../models/MemberOrganization");
 const StudentProfile = require("../models/studentProfile");
 const Fee = require("../models/Fee");
 const Payment = require("../models/Payment");
+const Transaction = require("../models/Transaction");
 const StudentFeeArchive = require("../models/StudentFeeArchive");
 const Resolution = require("../models/Resolution");
 const OrganizationDocument = require("../models/OrganizationDocument");
@@ -29,6 +30,7 @@ const { createSetupUrl } = require("../config/frontendUrl");
 const {
   SEMESTERS,
   getEffectiveAcademicPeriod,
+  getCurrentAcademicPeriod,
   isValidAcademicYear,
 } = require("../util/academicPeriod");
 
@@ -77,6 +79,106 @@ router.get("/advisers", protect, authorize("admin"), async (req, res) => {
   } catch (error) {
     console.error("Error fetching advisers:", error);
     return res.status(500).json({ message: "Failed to fetch advisers." });
+  }
+});
+
+router.get("/academic-periods", protect, async (req, res) => {
+  try {
+    const organizationId = req.user?.organization;
+    if (!organizationId) {
+      return res
+        .status(400)
+        .json({ message: "Organization context is required." });
+    }
+
+    const activePeriod = await getCurrentAcademicPeriod();
+    const groupByPeriod = (collection, match) =>
+      collection.aggregate([
+        { $match: match },
+        {
+          $group: {
+            _id: {
+              academicYear: "$academicYear",
+              semester: "$semester",
+            },
+            count: { $sum: 1 },
+          },
+        },
+      ]);
+
+    const [feeGroups, transactionGroups, documentGroups] = await Promise.all([
+      groupByPeriod(Fee, { org: organizationId }),
+      groupByPeriod(Transaction, { organization: organizationId }),
+      OrganizationDocument.aggregate([
+        { $match: { org: organizationId } },
+        {
+          $group: {
+            _id: {
+              academicYear: "$schoolYear",
+              semester: "$semester",
+            },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const periods = new Map();
+    // The system baseline starts at AY 2026-2027; earlier years are not shown
+    // in the history selector.
+    const baselineStartYear = 2026;
+    const addGroup = (groups, bucket) => {
+      groups.forEach((group) => {
+        const academicYear = String(group._id?.academicYear || "").trim();
+        if (!academicYear) return;
+        if (Number(academicYear.slice(0, 4)) < baselineStartYear) return;
+        const semester = String(group._id?.semester || "").trim();
+        const key = `${academicYear}|${semester}`;
+        if (!periods.has(key)) {
+          periods.set(key, {
+            academicYear,
+            semester,
+            counts: { fees: 0, transactions: 0, documents: 0 },
+          });
+        }
+        periods.get(key).counts[bucket] += group.count || 0;
+      });
+    };
+    addGroup(feeGroups, "fees");
+    addGroup(transactionGroups, "transactions");
+    addGroup(documentGroups, "documents");
+
+    const activeKey = `${activePeriod.academicYear}|${activePeriod.semester}`;
+    if (!periods.has(activeKey)) {
+      periods.set(activeKey, {
+        academicYear: activePeriod.academicYear,
+        semester: activePeriod.semester,
+        counts: { fees: 0, transactions: 0, documents: 0 },
+      });
+    }
+
+    const data = [...periods.values()]
+      .map((period) => ({
+        ...period,
+        isActive:
+          period.academicYear === activePeriod.academicYear &&
+          period.semester === activePeriod.semester,
+      }))
+      .sort(
+        (left, right) =>
+          right.academicYear.localeCompare(left.academicYear) ||
+          right.semester.localeCompare(left.semester),
+      );
+
+    return res.json({
+      success: true,
+      data: { active: activePeriod, periods: data },
+    });
+  } catch (error) {
+    console.error("Error fetching academic periods:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not load academic periods." });
   }
 });
 

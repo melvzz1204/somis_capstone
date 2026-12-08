@@ -3,8 +3,12 @@ import { Download, FileText, LoaderCircle, Printer } from "lucide-react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
 import { formatPeso } from "../../util/formatCurrency";
-import { ACADEMIC_PERIOD_SEMESTERS } from "../../util/academicPeriod";
+import {
+  ACADEMIC_PERIOD_SEMESTERS,
+  ACADEMIC_SEMESTER_RANK,
+} from "../../util/academicPeriod";
 import {
   getPaymentAllocationAmount,
 } from "../../util/paymentAllocations";
@@ -310,7 +314,9 @@ export default function TreasurerReports({
   const previewRef = useRef(null);
 
   const [reportType, setReportType] = useState("summary");
-  const academicYear = activePeriod?.academicYear || "";
+  const [academicYear, setAcademicYear] = useState(
+    activePeriod?.academicYear || "",
+  );
   const [semester, setSemester] = useState(activePeriod?.semester || "");
   const [masterCollectionId, setMasterCollectionId] = useState("all");
   const [masterStatus, setMasterStatus] = useState("all");
@@ -321,16 +327,34 @@ export default function TreasurerReports({
   const [ledgerTo, setLedgerTo] = useState("");
   const [allFees, setAllFees] = useState(null);
   const [payments, setPayments] = useState([]);
+  const [periodTransactions, setPeriodTransactions] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
 
   const loadReportData = useCallback(async () => {
-    const [feesResult, paymentsResult] = await Promise.allSettled([
-      API.get("/fees", {
-        params: { includeArchived: "true", allPeriods: "true" },
-      }),
-      API.get("/payments/audit"),
-    ]);
+    const activeYearValue = activePeriod?.academicYear || "";
+    const activeSemesterValue = activePeriod?.semester || "";
+    const viewingActive =
+      (!activeYearValue || academicYear === activeYearValue) &&
+      (!activeSemesterValue || semester === activeSemesterValue) &&
+      Boolean(academicYear);
+
+    const [feesResult, paymentsResult, transactionsResult] =
+      await Promise.allSettled([
+        API.get("/fees", {
+          params: { includeArchived: "true", allPeriods: "true" },
+        }),
+        API.get("/payments/audit", {
+          params: { academicYear, semester },
+        }),
+        viewingActive
+          ? Promise.resolve(null)
+          : API.get("/transactions", {
+              params: { academicYear, semester },
+            }),
+      ]);
 
     if (feesResult.status === "fulfilled") {
       const data = feesResult.value.data || [];
@@ -346,8 +370,23 @@ export default function TreasurerReports({
       setPayments([]);
     }
 
+    if (transactionsResult.status === "fulfilled") {
+      setPeriodTransactions(
+        transactionsResult.value
+          ? transactionsResult.value.data || []
+          : null,
+      );
+    } else {
+      setPeriodTransactions([]);
+    }
+
     setIsLoading(false);
-  }, []);
+  }, [
+    academicYear,
+    semester,
+    activePeriod?.academicYear,
+    activePeriod?.semester,
+  ]);
 
   useEffect(() => {
     // Defer the initial fetch so the effect only schedules work; the rule
@@ -362,10 +401,36 @@ export default function TreasurerReports({
 
   const activeYear = activePeriod?.academicYear || "";
   const activeSemester = activePeriod?.semester || "";
-  const isCurrentPeriod =
-    (!activeYear || academicYear === activeYear) &&
-    (!activeSemester || semester === activeSemester);
-  const periodSupported = reportType === "master" || isCurrentPeriod;
+  const academicYearOptions = useMemo(() => {
+    const values = new Set();
+    academicPeriods.forEach((period) => {
+      if (period.academicYear) values.add(period.academicYear);
+    });
+    (allFees || fees).forEach((fee) => {
+      if (fee?.academicYear) values.add(fee.academicYear);
+    });
+    if (activeYear) values.add(activeYear);
+    return [...values]
+      .filter((year) => Number(String(year).slice(0, 4)) >= 2026)
+      .sort((left, right) => right.localeCompare(left));
+  }, [academicPeriods, allFees, fees, activeYear]);
+  const activeYearForLabels =
+    catalogActivePeriod?.academicYear || activeYear;
+  const activeSemesterForLabels =
+    catalogActivePeriod?.semester || activeSemester;
+  const activeSemesterRank =
+    ACADEMIC_SEMESTER_RANK[activeSemesterForLabels] || 0;
+  const isSemesterUpcoming = (term) =>
+    Boolean(
+      academicYear === activeYearForLabels &&
+        activeSemesterRank &&
+        (ACADEMIC_SEMESTER_RANK[term] || 0) > activeSemesterRank,
+    );
+  const viewingArchivedPeriod =
+    Boolean(activeYearForLabels) &&
+    (academicYear !== activeYearForLabels ||
+      (activeSemesterForLabels && semester !== activeSemesterForLabels));
+  const periodSupported = Boolean(academicYear) && Boolean(semester);
 
   const reportTitle =
     REPORT_TYPES.find((type) => type.id === reportType)?.label || "Report";
@@ -378,14 +443,16 @@ export default function TreasurerReports({
 
   const generatedAt = formatDateTime(new Date());
 
+  const effectiveTransactions = periodTransactions ?? transactions;
+
   const approvedExpenses = useMemo(
     () =>
-      transactions.filter(
+      effectiveTransactions.filter(
         (transaction) =>
           transaction.type === "expense" &&
           (transaction.status === "Approved" || !transaction.status),
       ),
-    [transactions],
+    [effectiveTransactions],
   );
 
   // ---------------------------------------------------------------- summary
@@ -676,7 +743,7 @@ export default function TreasurerReports({
   // ------------------------------------------------------------------ ledger
   const ledgerRows = useMemo(
     () =>
-      transactions
+      effectiveTransactions
         .filter((transaction) => {
           if (transaction.type !== "expense") return false;
           if (ledgerStatus !== "ALL" && transaction.status !== ledgerStatus) {
@@ -704,7 +771,7 @@ export default function TreasurerReports({
           receipt: transaction.receiptImageUrl ? "Attached" : "Missing",
           amount: Number(transaction.amount || 0),
         })),
-    [transactions, ledgerStatus, ledgerSource, ledgerFrom, ledgerTo],
+    [effectiveTransactions, ledgerStatus, ledgerSource, ledgerFrom, ledgerTo],
   );
 
   const ledgerApprovedTotal = ledgerRows
@@ -1380,10 +1447,45 @@ export default function TreasurerReports({
             </select>
           </div>
           <div>
-            <span className={labelClass}>Academic Year</span>
-            <div className="mt-1 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">
-              AY {academicYear || "-"}
-            </div>
+            <label className={labelClass} htmlFor="report-academic-year">
+              Academic Year
+            </label>
+            <select
+              id="report-academic-year"
+              value={academicYear}
+              onChange={(event) => {
+                setAcademicYear(event.target.value);
+                setMasterCollectionId("all");
+                setLiquidationCollectionId("all");
+              }}
+              className={selectClass}
+            >
+              {academicYearOptions.map((year) => {
+                const currentStart = Number(
+                  String(activeYearForLabels || "").slice(0, 4),
+                );
+                const yearStart = Number(String(year).slice(0, 4));
+                const isCurrent = year === activeYearForLabels;
+                const isUpcoming = Boolean(
+                  currentStart && yearStart > currentStart,
+                );
+                return (
+                  <option
+                    key={year}
+                    value={year}
+                    disabled={isUpcoming}
+                    className={isUpcoming ? "text-slate-400" : ""}
+                  >
+                    AY {year}
+                    {isCurrent
+                      ? " (Current)"
+                      : isUpcoming
+                        ? " (Upcoming)"
+                        : " (Archived)"}
+                  </option>
+                );
+              })}
+            </select>
           </div>
           <div>
             <label className={labelClass} htmlFor="report-semester">
@@ -1396,8 +1498,16 @@ export default function TreasurerReports({
               className={selectClass}
             >
               {ACADEMIC_PERIOD_SEMESTERS.map((term) => (
-                <option key={term} value={term}>
+                <option
+                  key={term}
+                  value={term}
+                  disabled={isSemesterUpcoming(term)}
+                  className={
+                    isSemesterUpcoming(term) ? "text-slate-400" : ""
+                  }
+                >
                   {term}
+                  {isSemesterUpcoming(term) ? " (Upcoming)" : ""}
                 </option>
               ))}
             </select>
@@ -1526,11 +1636,11 @@ export default function TreasurerReports({
           )}
         </div>
 
-        {!periodSupported && (
+        {viewingArchivedPeriod && (
           <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800">
-            Reports for other academic periods are not available yet. Switch
-            back to AY {activeYear || "-"} - {activeSemester || "-"} to generate
-            this report. The Dues Master List supports any period.
+            Archived period (read-only). You are viewing records from AY{" "}
+            {academicYear} - {semester}. Switch to the current period to record
+            new transactions.
           </p>
         )}
       </div>

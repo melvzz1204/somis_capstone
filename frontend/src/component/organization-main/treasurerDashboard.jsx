@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import { capitalizeTitle } from "../../util/textFormat";
 import { formatPeso } from "../../util/formatCurrency";
 import { confirmDialog } from "../confirmModal";
@@ -635,6 +637,18 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
   // Dynamic Data States
   const [transactions, setTransactions] = useState([]);
+  const [ledgerPeriod, setLedgerPeriod] = useState(() => ({
+    academicYear: activePeriod.academicYear,
+    semester: activePeriod.semester,
+  }));
+  const [ledgerTransactions, setLedgerTransactions] = useState(null);
+  const { periods: academicPeriods } = useAcademicPeriods();
+  const isLedgerArchived = Boolean(
+    ledgerPeriod?.academicYear &&
+      (ledgerPeriod.academicYear !== activePeriod.academicYear ||
+        ledgerPeriod.semester !== activePeriod.semester),
+  );
+  const ledgerSourceTransactions = ledgerTransactions ?? transactions;
   const [borrowings, setBorrowings] = useState([]);
   const [feeDrives, setFeeDrives] = useState([]);
   // The approved Organization Plan supplies the budget lines for the Budget
@@ -973,6 +987,15 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     { organizationId: orgId },
   );
 
+  // OVPSAS controls the global academic period; refetch it when it changes.
+  useRealtimeRefresh(["organizations"], () => {
+    API.get("/organizations/academic-period")
+      .then((response) => {
+        if (response?.academicYear) setActivePeriod(response);
+      })
+      .catch(() => {});
+  });
+
   // Dynamic Calculations
   const totalCollected = feeDrives.reduce(
     (sum, fee) => sum + Number(fee.collectedAmount || 0),
@@ -1110,7 +1133,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
 
   // Filtered Ledger List
   const normalizedExpenseSearch = searchQuery.trim().toLowerCase();
-  const filteredTransactions = transactions.filter((t) => {
+  const filteredTransactions = ledgerSourceTransactions.filter((t) => {
     if (
       expenseStatusFilter !== "ALL" &&
       t.status !== expenseStatusFilter
@@ -1445,6 +1468,23 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
         "error",
       );
       setIsRecordingRepayment(false);
+    }
+  };
+
+  const handleLedgerPeriodChange = async (period) => {
+    setLedgerPeriod(period);
+    if (
+      period.academicYear === activePeriod.academicYear &&
+      period.semester === activePeriod.semester
+    ) {
+      setLedgerTransactions(null);
+      return;
+    }
+    try {
+      const response = await API.get("/transactions", { params: period });
+      setLedgerTransactions(Array.isArray(response.data) ? response.data : []);
+    } catch {
+      setLedgerTransactions([]);
     }
   };
 
@@ -1861,10 +1901,17 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 </div>
 
                 {ledgerView === "expenses" && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <PeriodSelector
+                      periods={academicPeriods}
+                      value={ledgerPeriod}
+                      onChange={handleLedgerPeriodChange}
+                      className="w-full sm:w-80"
+                    />
                     <button
                       onClick={openRecordExpenseModal}
-                      className="px-4 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-1.5"
+                      disabled={isLedgerArchived}
+                      className="px-4 py-2.5 border border-transparent bg-[#4A0E17] hover:bg-[#601520] text-white font-bold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <PlusIcon className="w-4 h-4 text-white" />
                       <span>Record Expense</span>
@@ -1872,6 +1919,8 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                   </div>
                 )}
               </div>
+
+              <ArchivedPeriodNote visible={isLedgerArchived} />
 
               <div className="flex flex-wrap items-center gap-2">
                 <div
@@ -1903,7 +1952,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         : "text-slate-500 hover:text-slate-800"
                     }`}
                   >
-                    Expenses ({transactions.length})
+                    Expenses ({ledgerSourceTransactions.length})
                   </button>
                   <button
                     type="button"
@@ -2404,7 +2453,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                       const isPendingReceipt =
                         borrowing.status === "Pending receipt";
                       const isRepaid = borrowing.status === "Repaid";
-                      const borrowingCharged = transactions
+                      const borrowingCharged = ledgerSourceTransactions
                         .filter(
                           (entry) =>
                             entry.type === "expense" &&

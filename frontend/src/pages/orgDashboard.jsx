@@ -29,8 +29,9 @@ import { getDuesApprovalState } from "../util/feeApproval";
 import LogoutButton from "../component/logoutButton";
 import {
   formatAcademicPeriod,
-  getEffectiveAcademicPeriod,
+  getAcademicPeriodDateRange,
 } from "../util/academicPeriod";
+import { useActiveAcademicPeriod } from "../util/useActiveAcademicPeriod";
 import { formatSectionInput, normalizeSection } from "../util/academicSection";
 
 const formatDueDate = (dateString) => {
@@ -1167,7 +1168,7 @@ export default function OrgDashboard() {
     user?.organization && typeof user.organization === "object"
       ? user.organization
       : null;
-  const activePeriod = getEffectiveAcademicPeriod(organization);
+  const activePeriod = useActiveAcademicPeriod(organization);
 
   // Keep the page usable from cached account data while the API request runs.
   const org = {
@@ -1191,6 +1192,38 @@ export default function OrgDashboard() {
       "Confirm the current president or student leader",
     !organization?.email && "Add an official organization contact email",
   ].filter(Boolean);
+
+  const [activityCount, setActivityCount] = useState(0);
+  const loadActivityCount = useCallback(async () => {
+    if (!organization?._id) return;
+    try {
+      const response = await API.get("/events");
+      const events = Array.isArray(response.data) ? response.data : [];
+      const range = getAcademicPeriodDateRange(activePeriod);
+      const count = range
+        ? events.filter((event) => {
+            const time = new Date(event.startDateTime).getTime();
+            return (
+              !Number.isNaN(time) &&
+              time >= range.start.getTime() &&
+              time < range.end.getTime()
+            );
+          }).length
+        : events.length;
+      setActivityCount(count);
+    } catch {
+      setActivityCount(0);
+    }
+  }, [organization?._id, activePeriod]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadActivityCount();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadActivityCount]);
+
+  useRealtimeRefresh(["events"], loadActivityCount);
 
   const activeFees = feeDrives.filter((fee) => !fee.treasurerArchived);
   const archivedFees = feeDrives.filter((fee) => fee.treasurerArchived);
@@ -1490,11 +1523,27 @@ export default function OrgDashboard() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-5 border border-slate-200/80 rounded-2xl bg-white shadow-xs space-y-1.5">
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                    Clearance Standing
+                    Organization Standing
                   </p>
-                  <p className="text-xl font-bold text-slate-600 flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                    Not yet available
+                  <p
+                    className={`text-xl font-bold flex items-center gap-2 ${
+                      organizationNeeds.length
+                        ? "text-amber-700"
+                        : "text-emerald-700"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        organizationNeeds.length
+                          ? "bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
+                    ></span>
+                    {organizationNeeds.length === 0
+                      ? "Complete"
+                      : `${organizationNeeds.length} item${
+                          organizationNeeds.length === 1 ? "" : "s"
+                        } to review`}
                   </p>
                 </div>
 
@@ -1503,7 +1552,7 @@ export default function OrgDashboard() {
                     Submitted Activities
                   </p>
                   <p className="text-xl font-bold text-[#4A0E17]">
-                    0 Activities
+                    {activityCount} Activit{activityCount === 1 ? "y" : "ies"}
                   </p>
                 </div>
 

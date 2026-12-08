@@ -5,6 +5,8 @@ import API from "../../api/axios";
 import PaymentStatusBadge from "./PaymentStatusBadge";
 import { confirmDialog } from "../confirmModal";
 import { REJECTION_REASONS } from "../../util/resolutionStatus";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 
 const FILTERS = ["PENDING_MANUAL_REVIEW", "VERIFIED"];
 const REFRESH_INTERVAL_MS = 15000;
@@ -70,6 +72,17 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
   const [actionError, setActionError] = useState("");
   const [receiptPayment, setReceiptPayment] = useState(null);
   const [receiptImageError, setReceiptImageError] = useState(false);
+  const [selectedPeriod, setSelectedPeriod] = useState(() => {
+    const [academicYear, semester] = academicPeriodKey.split(":");
+    return { academicYear: academicYear || "", semester: semester || "" };
+  });
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const isArchivedPeriod = Boolean(
+    catalogActivePeriod?.academicYear &&
+      (selectedPeriod.academicYear !== catalogActivePeriod.academicYear ||
+        selectedPeriod.semester !== catalogActivePeriod.semester),
+  );
 
   const openReceipt = (payment) => {
     setReceiptImageError(false);
@@ -82,6 +95,12 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
   };
 
   const handleVerify = async (payment, decision) => {
+    if (isArchivedPeriod) {
+      setActionError(
+        "Archived period is read-only. Switch to the current academic period to verify payments.",
+      );
+      return;
+    }
     let remarks = "";
     if (decision === "Rejected") {
       const input = await confirmDialog({
@@ -141,7 +160,13 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
   const loadPayments = useCallback(
     async (signal) => {
       try {
-        const response = await API.get("/payments/audit", { signal });
+        const response = await API.get("/payments/audit", {
+          signal,
+          params: {
+            academicYear: selectedPeriod.academicYear,
+            semester: selectedPeriod.semester,
+          },
+        });
         setPayments(Array.isArray(response.data) ? response.data : []);
         setError("");
       } catch (requestError) {
@@ -151,7 +176,10 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
         if (!signal?.aborted) setIsLoading(false);
       }
     },
-    [academicPeriodKey],
+    [
+      selectedPeriod.academicYear,
+      selectedPeriod.semester,
+    ],
   );
 
   useRealtimeRefresh(["payments", "fees"], () => loadPayments());
@@ -280,6 +308,16 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
             Pending and verified GCash and over-the-counter cash payment
             records, including attendance fines.
           </p>
+        </div>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <PeriodSelector
+            periods={academicPeriods}
+            value={selectedPeriod}
+            onChange={setSelectedPeriod}
+            className="w-full sm:w-80"
+          />
+          <ArchivedPeriodNote visible={isArchivedPeriod} />
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

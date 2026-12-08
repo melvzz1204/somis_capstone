@@ -25,6 +25,8 @@ import {
   formatSectionInput,
   normalizeSection,
 } from "../../util/academicSection";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import {
   formatCountdown,
   getEventLifecycle,
@@ -974,6 +976,51 @@ export default function StudentDashboard({ user: propsUser }) {
   }, []);
 
   useRealtimeRefresh(["auth", "orgmembers"], refreshVerificationState);
+
+  // OVPSAS changing the academic year must refresh this dashboard live too.
+  const refreshAcademicPeriod = useCallback(async () => {
+    try {
+      const period = await API.get("/organizations/academic-period");
+      setActiveAcademicPeriod(period || getEffectiveAcademicPeriod(null));
+    } catch {
+      // Keep the last known period.
+    }
+  }, []);
+
+  useRealtimeRefresh(["organizations"], refreshAcademicPeriod);
+
+  const [historyPeriod, setHistoryPeriod] = useState(() =>
+    getEffectiveAcademicPeriod(null),
+  );
+  const { periods: academicPeriods } = useAcademicPeriods();
+  const isHistoryArchived = Boolean(
+    activeAcademicPeriod?.academicYear &&
+      (historyPeriod.academicYear !== activeAcademicPeriod.academicYear ||
+        historyPeriod.semester !== activeAcademicPeriod.semester),
+  );
+
+  const loadHistoryPeriod = async (period) => {
+    setHistoryPeriod(period);
+    try {
+      const [feeResponse, clearanceResponse] = await Promise.all([
+        API.get("/fees", {
+          params: {
+            memberView: "true",
+            academicYear: period.academicYear,
+            semester: period.semester,
+          },
+        }),
+        API.get("/fees/clearance", {
+          params: { academicYear: period.academicYear },
+        }),
+      ]);
+      setFees(getVisibleMemberFees(feeResponse.data));
+      setClearanceFees(clearanceResponse.data || []);
+      setClearanceFeeError("");
+    } catch {
+      // Keep the current lists when a historical fetch fails.
+    }
+  };
 
   const submitAttendanceCode = async (code) => {
     if (!String(code || "").trim() || scanning) return;
@@ -2474,14 +2521,20 @@ export default function StudentDashboard({ user: propsUser }) {
           {activeTab === "fees" && (
             <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-6">
               <div className="border-b border-slate-100 pb-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
                   <h3 className="text-base font-bold text-[#4A0E17]">
                     {organization?.acronym ||
                       organization?.name ||
                       "Organization"}{" "}
                     Fees
                   </h3>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <PeriodSelector
+                      periods={academicPeriods}
+                      value={historyPeriod}
+                      onChange={loadHistoryPeriod}
+                      className="w-full sm:w-80"
+                    />
                     <span className="text-[11px] font-bold text-slate-500">
                       {fees.length} available
                     </span>
@@ -2489,7 +2542,12 @@ export default function StudentDashboard({ user: propsUser }) {
                       type="button"
                       onClick={() => {
                         const cacheBust = {
-                          params: { memberView: "true", _: Date.now() },
+                          params: {
+                            memberView: "true",
+                            academicYear: historyPeriod.academicYear,
+                            semester: historyPeriod.semester,
+                            _: Date.now(),
+                          },
                         };
                         Promise.allSettled([
                           API.get("/fees", cacheBust),
@@ -2513,6 +2571,9 @@ export default function StudentDashboard({ user: propsUser }) {
                   Fees created by your organization secretary and applicable to
                   your membership.
                 </p>
+                <div className="mt-3">
+                  <ArchivedPeriodNote visible={isHistoryArchived} />
+                </div>
                 <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
@@ -3034,22 +3095,33 @@ export default function StudentDashboard({ user: propsUser }) {
 
           {/* TAB 5: DIGITAL CLEARANCE */}
           {activeTab === "clearance" && (
-            <DigitalClearance
-              organization={organization}
-              membership={membership}
-              studentProfile={studentProfile}
-              roster={roster}
-              fees={clearanceFees}
-              payments={payments}
-              attendanceFines={attendanceFines}
-              academicYear={activeAcademicPeriod.academicYear}
-              isLoading={isLoading}
-              feeError={[clearanceFeeError, attendanceFineError]
-                .filter(Boolean)
-                .join(" ")}
-              paymentError={paymentLoadError}
-              onReviewFees={() => setActiveTab("fees")}
-            />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-end gap-2">
+                <PeriodSelector
+                  periods={academicPeriods}
+                  value={historyPeriod}
+                  onChange={loadHistoryPeriod}
+                  className="w-full sm:w-80"
+                />
+                <ArchivedPeriodNote visible={isHistoryArchived} />
+              </div>
+              <DigitalClearance
+                organization={organization}
+                membership={membership}
+                studentProfile={studentProfile}
+                roster={roster}
+                fees={clearanceFees}
+                payments={payments}
+                attendanceFines={attendanceFines}
+                academicYear={historyPeriod.academicYear}
+                isLoading={isLoading}
+                feeError={[clearanceFeeError, attendanceFineError]
+                  .filter(Boolean)
+                  .join(" ")}
+                paymentError={paymentLoadError}
+                onReviewFees={() => setActiveTab("fees")}
+              />
+            </div>
           )}
         </main>
 

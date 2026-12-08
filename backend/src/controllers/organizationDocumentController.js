@@ -980,6 +980,12 @@ const getOrganizationDocuments = async (req, res) => {
     }
 
     const activePeriod = await getCurrentAcademicPeriod();
+    const requestedYear = String(req.query.academicYear || "").trim();
+    const requestedSemester = String(req.query.semester || "").trim();
+    const filterPeriod =
+      requestedYear && SEMESTERS.includes(requestedSemester)
+        ? { academicYear: requestedYear, semester: requestedSemester }
+        : activePeriod;
     const documentType = normalizeDocumentType(req.query.documentType);
     if (req.query.documentType && !documentType) {
       return res.status(400).json({
@@ -993,16 +999,25 @@ const getOrganizationDocuments = async (req, res) => {
     };
     if (documentType) {
       // Accomplishment Reports keep their own semester, and the workspace also
-      // lists reports prepared for earlier periods.
-      if (documentType !== "Annual Report") {
-        Object.assign(query, getDocumentPeriodFilter(documentType, activePeriod));
+      // lists reports prepared for earlier periods. An explicit period filter
+      // narrows them to the selected archived period.
+      if (documentType === "Annual Report") {
+        if (requestedYear && SEMESTERS.includes(requestedSemester)) {
+          query.schoolYear = filterPeriod.academicYear;
+          query.semester = filterPeriod.semester;
+        }
+      } else {
+        Object.assign(
+          query,
+          getDocumentPeriodFilter(documentType, filterPeriod),
+        );
       }
       query.documentType = documentType;
     } else {
-      query.schoolYear = activePeriod.academicYear;
+      query.schoolYear = filterPeriod.academicYear;
       query.$or = [
         { documentType: "Activity Plan" },
-        { documentType: "Annual Report", semester: activePeriod.semester },
+        { documentType: "Annual Report", semester: filterPeriod.semester },
       ];
     }
 

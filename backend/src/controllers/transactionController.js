@@ -9,6 +9,7 @@ const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
   getAcademicPeriodDateRange,
+  SEMESTERS,
 } = require("../util/academicPeriod");
 
 const normalizeTransaction = (body = {}) => {
@@ -59,7 +60,12 @@ const normalizeTransaction = (body = {}) => {
 
 const listTransactions = async (req, res) => {
   try {
-    const period = await getCurrentAcademicPeriod();
+    const requestedYear = String(req.query.academicYear || "").trim();
+    const requestedSemester = String(req.query.semester || "").trim();
+    const period =
+      requestedYear && SEMESTERS.includes(requestedSemester)
+        ? { academicYear: requestedYear, semester: requestedSemester }
+        : await getCurrentAcademicPeriod();
     const legacyRange = getAcademicPeriodDateRange(period);
     const periodFilter = getAcademicPeriodFilter(period);
     const transactions = await Transaction.find({

@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { LoaderCircle, Search, X } from "lucide-react";
 import API from "../../api/axios";
-import { ACADEMIC_PERIOD_SEMESTERS } from "../../util/academicPeriod";
+import {
+  ACADEMIC_PERIOD_SEMESTERS,
+  ACADEMIC_SEMESTER_RANK,
+} from "../../util/academicPeriod";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
 
 const STATUS_META = {
   paid: {
@@ -64,8 +68,46 @@ export default function DuesMasterListModal({
   const [reloadKey, setReloadKey] = useState(0);
 
   const [search, setSearch] = useState("");
-  const academicYear = activePeriod?.academicYear || "all";
+  const [academicYear, setAcademicYear] = useState(
+    activePeriod?.academicYear || "all",
+  );
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const academicYearOptions = useMemo(() => {
+    const values = new Set();
+    academicPeriods.forEach((period) => {
+      if (period.academicYear) values.add(period.academicYear);
+    });
+    (remoteFees ?? fees).forEach((fee) => {
+      if (fee.academicYear) values.add(fee.academicYear);
+    });
+    if (activePeriod?.academicYear) values.add(activePeriod.academicYear);
+    if (catalogActivePeriod?.academicYear) {
+      values.add(catalogActivePeriod.academicYear);
+    }
+    return [...values]
+      .filter((year) => Number(String(year).slice(0, 4)) >= 2026)
+      .sort((left, right) => right.localeCompare(left));
+  }, [
+    academicPeriods,
+    remoteFees,
+    fees,
+    activePeriod,
+    catalogActivePeriod,
+  ]);
   const [semester, setSemester] = useState("all");
+  const activeYearForLabels =
+    catalogActivePeriod?.academicYear || activePeriod?.academicYear || "";
+  const activeSemesterForLabels =
+    catalogActivePeriod?.semester || activePeriod?.semester || "";
+  const activeSemesterRank =
+    ACADEMIC_SEMESTER_RANK[activeSemesterForLabels] || 0;
+  const isSemesterUpcoming = (term) =>
+    Boolean(
+      academicYear === activeYearForLabels &&
+        activeSemesterRank &&
+        (ACADEMIC_SEMESTER_RANK[term] || 0) > activeSemesterRank,
+    );
   const [collectionId, setCollectionId] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [includeAll, setIncludeAll] = useState(false);
@@ -256,6 +298,12 @@ export default function DuesMasterListModal({
     setPage(1);
   };
 
+  const handleAcademicYearChange = (event) => {
+    setAcademicYear(event.target.value);
+    setCollectionId("all");
+    setPage(1);
+  };
+
   const handleSemesterChange = (event) => {
     setSemester(event.target.value);
     setCollectionId("all");
@@ -384,9 +432,40 @@ export default function DuesMasterListModal({
               className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
             />
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 xl:w-44">
-            AY {academicYear === "all" ? "All" : academicYear}
-          </div>
+          <select
+            value={academicYear}
+            onChange={handleAcademicYearChange}
+            aria-label="Filter by academic year"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-[#4A0E17] xl:w-44"
+          >
+            {academicYearOptions.map((year) => {
+              const activeYearValue =
+                catalogActivePeriod?.academicYear ||
+                activePeriod?.academicYear ||
+                "";
+              const activeStart = Number(String(activeYearValue).slice(0, 4));
+              const yearStart = Number(String(year).slice(0, 4));
+              const isCurrent = year === activeYearValue;
+              const isUpcoming = Boolean(
+                activeStart && yearStart > activeStart,
+              );
+              return (
+                <option
+                  key={year}
+                  value={year}
+                  disabled={isUpcoming}
+                  className={isUpcoming ? "text-slate-400" : ""}
+                >
+                  AY {year}
+                  {isCurrent
+                    ? " (Current)"
+                    : isUpcoming
+                      ? " (Upcoming)"
+                      : " (Archived)"}
+                </option>
+              );
+            })}
+          </select>
           <select
             value={semester}
             onChange={handleSemesterChange}
@@ -395,8 +474,14 @@ export default function DuesMasterListModal({
           >
             <option value="all">All semesters</option>
             {semesterOptions.map((term) => (
-              <option key={term} value={term}>
+              <option
+                key={term}
+                value={term}
+                disabled={isSemesterUpcoming(term)}
+                className={isSemesterUpcoming(term) ? "text-slate-400" : ""}
+              >
                 {term}
+                {isSemesterUpcoming(term) ? " (Upcoming)" : ""}
               </option>
             ))}
           </select>

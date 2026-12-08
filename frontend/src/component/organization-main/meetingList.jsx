@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { getAcademicPeriodDateRange } from "../../util/academicPeriod";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import {
   PAST,
   UPCOMING,
@@ -338,9 +341,28 @@ export default function MeetingList({
   const isLoading =
     providedMeetings !== undefined ? providedIsLoading : isFetching;
 
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const [selectedPeriod, setSelectedPeriod] = useState(null);
+  const effectivePeriod = selectedPeriod || catalogActivePeriod;
+  const isArchivedPeriod = Boolean(
+    catalogActivePeriod?.academicYear &&
+      effectivePeriod?.academicYear &&
+      (effectivePeriod.academicYear !== catalogActivePeriod.academicYear ||
+        effectivePeriod.semester !== catalogActivePeriod.semester),
+  );
+  const periodRange = getAcademicPeriodDateRange(effectivePeriod);
+  const periodMeetings = useMemo(() => {
+    if (!periodRange) return meetings;
+    return meetings.filter((meeting) => {
+      const time = new Date(meeting.startDateTime).getTime();
+      return time >= periodRange.start.getTime() && time < periodRange.end.getTime();
+    });
+  }, [meetings, periodRange]);
+
   const { upcoming: upcomingMeetings = [], past: pastMeetings = [] } = useMemo(
-    () => partitionMeetingsByStatus(meetings, now),
-    [meetings, now],
+    () => partitionMeetingsByStatus(periodMeetings, now),
+    [periodMeetings, now],
   );
 
   const activeMeetings =
@@ -412,12 +434,20 @@ export default function MeetingList({
             Meetings scheduled by your organization leader for your audience.
           </p>
         </div>
-        <div className="flex gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-end gap-2 self-start sm:self-auto">
+          {academicPeriods.length > 0 && (
+            <PeriodSelector
+              periods={academicPeriods}
+              value={effectivePeriod || { academicYear: "", semester: "" }}
+              onChange={setSelectedPeriod}
+              className="w-full sm:w-80"
+            />
+          )}
           <button
             type="button"
             onClick={() => setActiveTab(UPCOMING)}
             aria-pressed={activeTab === UPCOMING}
-            className={`rounded-lg border px-3 py-1.5 text-[11px] font-bold transition ${
+            className={`rounded-lg border px-3 py-2.5 text-[11px] font-bold transition ${
               activeTab === UPCOMING
                 ? "border-emerald-300 bg-emerald-50 text-emerald-700"
                 : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
@@ -429,7 +459,7 @@ export default function MeetingList({
             type="button"
             onClick={() => setActiveTab(PAST)}
             aria-pressed={activeTab === PAST}
-            className={`rounded-lg border px-3 py-1.5 text-[11px] font-bold transition ${
+            className={`rounded-lg border px-3 py-2.5 text-[11px] font-bold transition ${
               activeTab === PAST
                 ? "border-[#D4AF37]/60 bg-[#D4AF37]/10 text-[#7A610D]"
                 : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
@@ -439,6 +469,8 @@ export default function MeetingList({
           </button>
         </div>
       </div>
+
+      <ArchivedPeriodNote visible={isArchivedPeriod} />
 
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">

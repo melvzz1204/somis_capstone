@@ -18,10 +18,8 @@ import StudentVerificationReview from "../component/organization-main/studentVer
 import LogoutButton from "../component/logoutButton";
 import NavCountBadge from "../component/navCountBadge";
 import MobileTabBar from "../component/mobileTabBar";
-import {
-  formatAcademicPeriod,
-  getEffectiveAcademicPeriod,
-} from "../util/academicPeriod";
+import { formatAcademicPeriod } from "../util/academicPeriod";
+import { useActiveAcademicPeriod } from "../util/useActiveAcademicPeriod";
 import { useUnreadMeetings } from "../util/useUnreadMeetings";
 import { useNotificationBadges } from "../util/useNotificationBadges";
 
@@ -447,12 +445,13 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
     }
   };
 
+  const organization =
+    typeof user?.organization === "object" ? user.organization : null;
+  const activePeriod = useActiveAcademicPeriod(organization);
+
   if (!user) return null;
 
-  const organization =
-    typeof user.organization === "object" ? user.organization : null;
   const orgName = organization?.name || "Student Organization";
-  const activePeriod = getEffectiveAcademicPeriod(organization);
   const pendingResolutionCount = resolutions.filter(
     (resolution) => resolution.status === pendingStatus,
   ).length;

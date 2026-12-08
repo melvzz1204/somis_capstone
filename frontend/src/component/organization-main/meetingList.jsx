@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
-import { getAcademicPeriodDateRange } from "../../util/academicPeriod";
+import {
+  getAcademicPeriodDateRange,
+  getPeriodState,
+  isPeriodReadOnly,
+} from "../../util/academicPeriod";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import {
   PAST,
@@ -345,11 +349,10 @@ export default function MeetingList({
     useAcademicPeriods();
   const [selectedPeriod, setSelectedPeriod] = useState(null);
   const effectivePeriod = selectedPeriod || catalogActivePeriod;
-  const isArchivedPeriod = Boolean(
-    catalogActivePeriod?.academicYear &&
-      effectivePeriod?.academicYear &&
-      (effectivePeriod.academicYear !== catalogActivePeriod.academicYear ||
-        effectivePeriod.semester !== catalogActivePeriod.semester),
+  const periodState = getPeriodState(effectivePeriod, catalogActivePeriod);
+  const isReadOnlyPeriod = isPeriodReadOnly(
+    effectivePeriod,
+    catalogActivePeriod,
   );
   const periodRange = getAcademicPeriodDateRange(effectivePeriod);
   const periodMeetings = useMemo(() => {
@@ -470,7 +473,7 @@ export default function MeetingList({
         </div>
       </div>
 
-      <ArchivedPeriodNote visible={isArchivedPeriod} />
+      <ArchivedPeriodNote visible={isReadOnlyPeriod} state={periodState} />
 
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">

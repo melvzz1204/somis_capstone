@@ -29,6 +29,7 @@ const {
 const { createSetupUrl } = require("../config/frontendUrl");
 const {
   SEMESTERS,
+  finalizeAcademicPeriodCatalog,
   getEffectiveAcademicPeriod,
   getCurrentAcademicPeriod,
   isValidAcademicYear,
@@ -157,7 +158,7 @@ router.get("/academic-periods", protect, async (req, res) => {
       });
     }
 
-    const data = [...periods.values()]
+    const data = finalizeAcademicPeriodCatalog([...periods.values()])
       .map((period) => ({
         ...period,
         isActive:

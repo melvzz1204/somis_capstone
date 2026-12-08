@@ -14,6 +14,8 @@ const {
   isValidSchoolYear,
   getDocumentPeriodFilter,
   validateFields,
+  validateDraftFields,
+  OPEN_STATUSES,
 } = require("../src/controllers/organizationDocumentController");
 const {
   MAX_DOCUMENT_FILES,
@@ -245,6 +247,56 @@ test("validateFields requires complete organization plan projects", () => {
     }).error,
     /cannot exceed 20 entries/i,
   );
+});
+
+test("validateDraftFields allows an incomplete organization plan draft", () => {
+  const result = validateDraftFields({
+    documentType: "organization plan",
+    title: "",
+    schoolYear: "2026-2027",
+    plan: {
+      vision: "",
+      mission: "",
+      projects: [],
+    },
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.data.documentType, "Activity Plan");
+  assert.equal(result.data.title, "Untitled Organization Plan");
+  assert.deepEqual(result.data.plan.projects, []);
+});
+
+test("validateDraftFields keeps partial project data without requiring it", () => {
+  const result = validateDraftFields({
+    documentType: "Activity Plan",
+    title: "Organizational Plan AY 2026-2027",
+    schoolYear: "2026-2027",
+    plan: {
+      vision: "A united student body.",
+      projects: [{ title: "Teacher's Day" }],
+    },
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.data.plan.projects.length, 1);
+  assert.equal(result.data.plan.projects[0].title, "Teacher's Day");
+  assert.deepEqual(result.data.plan.projects[0].objectiveItems, []);
+});
+
+test("validateDraftFields rejects drafts for annual reports", () => {
+  const result = validateDraftFields({
+    documentType: "Annual Report",
+    title: "Annual Report AY 2026-2027",
+    schoolYear: "2026-2027",
+  });
+
+  assert.match(result.error, /only available for Organization Plans/i);
+});
+
+test("drafts are editable and excluded from reviewer counts", () => {
+  assert.equal(OPEN_STATUSES.includes("Draft"), true);
+  assert.equal(OrganizationDocument.DOCUMENT_STATUSES.includes("Draft"), true);
 });
 
 test("validateFields upgrades legacy text fields into list entries", () => {

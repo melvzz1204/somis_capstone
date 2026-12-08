@@ -6,6 +6,7 @@ import {
   ACADEMIC_SEMESTER_RANK,
 } from "../../util/academicPeriod";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
 
 const STATUS_META = {
   paid: {
@@ -108,6 +109,19 @@ export default function DuesMasterListModal({
         activeSemesterRank &&
         (ACADEMIC_SEMESTER_RANK[term] || 0) > activeSemesterRank,
     );
+  const isSemesterClosed = (term) =>
+    Boolean(
+      academicYear === activeYearForLabels &&
+        activeSemesterRank &&
+        (ACADEMIC_SEMESTER_RANK[term] || 0) < activeSemesterRank,
+    );
+  useActivePeriodSync(
+    catalogActivePeriod || activePeriod,
+    (period) => {
+      setAcademicYear(period.academicYear);
+      setSemester("all");
+    },
+  );
   const [collectionId, setCollectionId] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [includeAll, setIncludeAll] = useState(false);
@@ -481,7 +495,11 @@ export default function DuesMasterListModal({
                 className={isSemesterUpcoming(term) ? "text-slate-400" : ""}
               >
                 {term}
-                {isSemesterUpcoming(term) ? " (Upcoming)" : ""}
+                {isSemesterUpcoming(term)
+                  ? " (Upcoming)"
+                  : isSemesterClosed(term)
+                    ? " (Closed)"
+                    : ""}
               </option>
             ))}
           </select>

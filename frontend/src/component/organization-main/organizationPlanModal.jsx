@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, Plus, Save, Trash2, X } from "lucide-react";
 import { capitalizeTitle } from "../../util/textFormat";
 import { formatPeso } from "../../util/formatCurrency";
@@ -20,6 +20,14 @@ const getDefaultSchoolYear = () => {
     today.getMonth() >= 5 ? today.getFullYear() : today.getFullYear() - 1;
   return `${startYear}-${startYear + 1}`;
 };
+
+const formatSavedTime = (value) =>
+  value
+    ? new Date(value).toLocaleTimeString("en-PH", {
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : "";
 
 const formatPlanDate = (value) => {
   const text = String(value || "").trim();
@@ -208,8 +216,35 @@ export default function OrganizationPlanModal({
   const [carriedFromSchoolYear, setCarriedFromSchoolYear] = useState("");
   const [error, setError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [savedDocumentId, setSavedDocumentId] = useState(
+    existingDocument?._id || "",
+  );
+  const [savedStatus, setSavedStatus] = useState(
+    existingDocument?.status || "",
+  );
+  const [saveState, setSaveState] = useState("idle");
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [editTick, setEditTick] = useState(0);
+  const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  const lastSavedSnapshotRef = useRef("");
+  const closeAfterSaveRef = useRef(false);
+  const closeHandlerRef = useRef(onClose);
+  const draftIdRef = useRef(existingDocument?._id || "");
 
   const isEditing = Boolean(existingDocument?._id);
+  const isDraftEditing =
+    existingDocument?.status === "Draft" || savedStatus === "Draft";
+  const isDraftMode = !existingDocument || isDraftEditing;
+
+  const markDirty = useCallback(() => {
+    dirtyRef.current = true;
+    setHasUnsavedChanges(true);
+    setSaveState("idle");
+    setEditTick((tick) => tick + 1);
+  }, []);
+
   const totalBudget = form.projects.reduce(
     (sum, project) => sum + getProjectBudgetTotal(project),
     0,
@@ -220,7 +255,7 @@ export default function OrganizationPlanModal({
     document.body.style.overflow = "hidden";
 
     const handleEscape = (event) => {
-      if (event.key === "Escape" && !isSaving) onClose();
+      if (event.key === "Escape" && !isSaving) closeHandlerRef.current?.();
     };
     window.addEventListener("keydown", handleEscape);
 
@@ -228,7 +263,7 @@ export default function OrganizationPlanModal({
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleEscape);
     };
-  }, [isSaving, onClose]);
+  }, [isSaving]);
 
   useEffect(() => {
     if (isEditing) return undefined;
@@ -265,6 +300,7 @@ export default function OrganizationPlanModal({
       [name]: name === "title" ? capitalizeTitle(value) : value,
     }));
     setError("");
+    markDirty();
   };
 
   const updateProject = (index, field, value) => {
@@ -283,6 +319,7 @@ export default function OrganizationPlanModal({
       Object.keys(current).length ? {} : current,
     );
     setError("");
+    markDirty();
   };
 
   const addProject = () => {
@@ -290,6 +327,7 @@ export default function OrganizationPlanModal({
       ...current,
       projects: [...current.projects, emptyProject()],
     }));
+    markDirty();
   };
 
   const setTimeFrameMode = (index, mode) => {
@@ -306,6 +344,7 @@ export default function OrganizationPlanModal({
       ),
     }));
     setError("");
+    markDirty();
   };
 
   const removeProject = (index) => {
@@ -316,6 +355,7 @@ export default function OrganizationPlanModal({
       ),
     }));
     setError("");
+    markDirty();
   };
 
   const expandProject = (clientId) => {
@@ -452,6 +492,140 @@ export default function OrganizationPlanModal({
     return "";
   };
 
+  const buildPlanPayload = useCallback(
+    (action) => {
+      const payload = new FormData();
+      payload.append("documentType", "Activity Plan");
+      payload.append("action", action);
+      payload.append(
+        "title",
+        String(form.title || "").trim() || "Untitled Organization Plan",
+      );
+      payload.append(
+        "plan",
+        JSON.stringify({
+          vision: String(form.vision || "").trim(),
+          mission: String(form.mission || "").trim(),
+          backgrounder: String(form.backgrounder || "").trim(),
+          projects: form.projects.map((project) => ({
+            ...(project._id ? { _id: project._id } : {}),
+            programService: String(project.programService || "").trim(),
+            title: String(project.title || "").trim(),
+            objectiveItems: toPlanEntries(project.objectiveItems),
+            targetGroups: toPlanEntries(project.targetGroups),
+            activityItems: toPlanEntries(project.activityItems),
+            timeFrame: String(project.timeFrame || "").trim(),
+            timeFrameStart: project.timeFrameStart || "",
+            timeFrameEnd:
+              project.timeFrameMode === "range"
+                ? project.timeFrameEnd || ""
+                : "",
+            budgetItems: (project.budgetItems || [])
+              .map((item) => ({
+                description: String(item.description || "").trim(),
+                amount: parseAmountInput(item.amount),
+              }))
+              .filter((item) => item.description || item.amount > 0),
+            successIndicators: toPlanEntries(project.successIndicators),
+            responsiblePersons: toPlanEntries(project.responsiblePersons),
+          })),
+        }),
+      );
+      return payload;
+    },
+    [form],
+  );
+
+  const saveDraft = useCallback(
+    async ({ silent = false } = {}) => {
+      if (savingRef.current) return false;
+      const snapshot = JSON.stringify(form);
+      if (lastSavedSnapshotRef.current === snapshot) {
+        dirtyRef.current = false;
+        setHasUnsavedChanges(false);
+        return true;
+      }
+
+      savingRef.current = true;
+      setIsSaving(true);
+      setSaveState("saving");
+      setError("");
+      let succeeded = false;
+      try {
+        const payload = buildPlanPayload("draft");
+        const response = draftIdRef.current
+          ? await API.put(
+              `/organization-documents/${draftIdRef.current}`,
+              payload,
+            )
+          : await API.post("/organization-documents", payload);
+        const saved = response.data;
+        if (saved?._id) {
+          draftIdRef.current = saved._id;
+          setSavedDocumentId(saved._id);
+        }
+        if (saved?.status) setSavedStatus(saved.status);
+        lastSavedSnapshotRef.current = snapshot;
+        dirtyRef.current = false;
+        setHasUnsavedChanges(false);
+        setSaveState("saved");
+        setLastSavedAt(new Date());
+        onSaved?.(saved, { close: false });
+        if (!silent) {
+          showToast(response.message || "Draft saved.", "success");
+        }
+        succeeded = true;
+        return true;
+      } catch (requestError) {
+        const message =
+          requestError.message ||
+          "Unable to save the Organization Plan draft.";
+        setSaveState("error");
+        setError(message);
+        if (!silent) showToast(message, "error");
+        return false;
+      } finally {
+        savingRef.current = false;
+        setIsSaving(false);
+        if (succeeded && closeAfterSaveRef.current) {
+          closeAfterSaveRef.current = false;
+          onClose?.();
+        } else if (!succeeded) {
+          closeAfterSaveRef.current = false;
+        }
+      }
+    },
+    [buildPlanPayload, form, onClose, onSaved, showToast],
+  );
+
+  const handleSaveDraft = () => {
+    saveDraft({ silent: false });
+  };
+
+  const requestClose = useCallback(async () => {
+    if (savingRef.current) {
+      closeAfterSaveRef.current = true;
+      return;
+    }
+    if (isDraftMode && dirtyRef.current) {
+      const saved = await saveDraft({ silent: true });
+      if (!saved) return;
+    }
+    onClose?.();
+  }, [isDraftMode, onClose, saveDraft]);
+
+  useEffect(() => {
+    closeHandlerRef.current = requestClose;
+  }, [requestClose]);
+
+  useEffect(() => {
+    if (!isDraftMode || !editTick) return undefined;
+    const timer = window.setTimeout(() => {
+      saveDraft({ silent: true });
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [editTick, isDraftMode, saveDraft]);
+
   const handleSubmit = async (event) => {
     event.preventDefault();
     const validationMessage = validateForm();
@@ -459,45 +633,17 @@ export default function OrganizationPlanModal({
       setError(validationMessage);
       return;
     }
+    if (savingRef.current) return;
 
-    const payload = new FormData();
-    payload.append("documentType", "Activity Plan");
-    payload.append("title", form.title.trim());
-    payload.append(
-      "plan",
-      JSON.stringify({
-        vision: form.vision.trim(),
-        mission: form.mission.trim(),
-        backgrounder: form.backgrounder.trim(),
-        projects: form.projects.map((project) => ({
-          ...(project._id ? { _id: project._id } : {}),
-          programService: String(project.programService || "").trim(),
-          title: project.title.trim(),
-          objectiveItems: toPlanEntries(project.objectiveItems),
-          targetGroups: toPlanEntries(project.targetGroups),
-          activityItems: toPlanEntries(project.activityItems),
-          timeFrame: String(project.timeFrame || "").trim(),
-          timeFrameStart: project.timeFrameStart,
-          timeFrameEnd:
-            project.timeFrameMode === "range" ? project.timeFrameEnd : "",
-          budgetItems: project.budgetItems
-            .map((item) => ({
-              description: String(item.description || "").trim(),
-              amount: parseAmountInput(item.amount),
-            }))
-            .filter((item) => item.description || item.amount > 0),
-          successIndicators: toPlanEntries(project.successIndicators),
-          responsiblePersons: toPlanEntries(project.responsiblePersons),
-        })),
-      }),
-    );
-
+    closeAfterSaveRef.current = false;
+    savingRef.current = true;
     setIsSaving(true);
     setError("");
     try {
-      const response = isEditing
+      const payload = buildPlanPayload("submit");
+      const response = draftIdRef.current
         ? await API.put(
-            `/organization-documents/${existingDocument._id}`,
+            `/organization-documents/${draftIdRef.current}`,
             payload,
           )
         : await API.post("/organization-documents", payload);
@@ -509,6 +655,8 @@ export default function OrganizationPlanModal({
       setError(message);
       showToast(message, "error");
     } finally {
+      closeAfterSaveRef.current = false;
+      savingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -559,6 +707,7 @@ export default function OrganizationPlanModal({
     setCollapsedProjectIds(new Set());
     setErrorsByProject({});
     setError("");
+    markDirty();
     showToast("Sample Organization Plan loaded.", "success");
   };
 
@@ -567,7 +716,7 @@ export default function OrganizationPlanModal({
       className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/55 p-0 sm:items-center sm:p-4"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !isSaving) onClose();
+        if (event.target === event.currentTarget && !isSaving) requestClose();
       }}
     >
       <section
@@ -585,7 +734,11 @@ export default function OrganizationPlanModal({
               id="organization-plan-modal-title"
               className="truncate text-base font-extrabold text-[#4A0E17]"
             >
-              {isEditing ? "Edit Organization Plan" : "New Organization Plan"}
+              {isEditing || savedDocumentId
+                ? isDraftEditing
+                  ? "Draft Organization Plan"
+                  : "Edit Organization Plan"
+                : "New Organization Plan"}
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
               One plan per academic year. Every list takes one entry per line.
@@ -593,7 +746,7 @@ export default function OrganizationPlanModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={isSaving}
             title="Close"
             aria-label="Close Organization Plan form"
@@ -1065,15 +1218,52 @@ export default function OrganizationPlanModal({
             </div>
           </div>
 
-          <footer className="flex flex-col-reverse gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:justify-end sm:px-6">
+          <footer className="flex flex-col-reverse gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-end sm:px-6">
+            <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 sm:mr-auto">
+              {saveState === "saving" && (
+                <>
+                  <LoaderCircle
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                  Saving draft...
+                </>
+              )}
+              {saveState === "saved" && lastSavedAt && (
+                <>Draft saved {formatSavedTime(lastSavedAt)}</>
+              )}
+              {saveState === "error" && (
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  className="font-bold text-rose-700 underline underline-offset-2"
+                >
+                  Draft not saved. Retry
+                </button>
+              )}
+              {saveState === "idle" && hasUnsavedChanges && (
+                <>Unsaved changes</>
+              )}
+            </div>
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={isSaving}
               className="rounded-md border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
             >
               Cancel
             </button>
+            {isDraftMode && (
+              <button
+                type="button"
+                onClick={handleSaveDraft}
+                disabled={isSaving}
+                className="inline-flex items-center justify-center gap-2 rounded-md border border-[#4A0E17]/30 bg-white px-4 py-2.5 text-xs font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" aria-hidden="true" />
+                Save draft
+              </button>
+            )}
             <button
               type="submit"
               disabled={isSaving}
@@ -1089,9 +1279,9 @@ export default function OrganizationPlanModal({
               )}
               {isSaving
                 ? "Saving..."
-                : isEditing
-                  ? "Save changes"
-                  : "Submit for review"}
+                : isDraftMode
+                  ? "Submit for review"
+                  : "Save changes"}
             </button>
             {!isEditing && (
               <button

@@ -118,6 +118,8 @@ const countOrganizationDocuments = async (user, documentType, seenAt) => {
     (DOCUMENT_SUBMITTER_ROLES[documentType] || []).includes(role)
   ) {
     query.createdBy = user._id;
+    // Drafts are private work in progress; they should not light a badge.
+    query.status = { $ne: "Draft" };
   } else {
     return 0;
   }

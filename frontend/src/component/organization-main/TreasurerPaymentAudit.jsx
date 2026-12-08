@@ -6,6 +6,11 @@ import PaymentStatusBadge from "./PaymentStatusBadge";
 import { confirmDialog } from "../confirmModal";
 import { REJECTION_REASONS } from "../../util/resolutionStatus";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
+import {
+  getPeriodState,
+  isPeriodReadOnly,
+} from "../../util/academicPeriod";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 
 const FILTERS = ["PENDING_MANUAL_REVIEW", "VERIFIED"];
@@ -78,10 +83,16 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
   });
   const { periods: academicPeriods, active: catalogActivePeriod } =
     useAcademicPeriods();
-  const isArchivedPeriod = Boolean(
-    catalogActivePeriod?.academicYear &&
-      (selectedPeriod.academicYear !== catalogActivePeriod.academicYear ||
-        selectedPeriod.semester !== catalogActivePeriod.semester),
+  useActivePeriodSync(catalogActivePeriod, (period) => {
+    setSelectedPeriod({
+      academicYear: period.academicYear,
+      semester: period.semester || "",
+    });
+  });
+  const periodState = getPeriodState(selectedPeriod, catalogActivePeriod);
+  const isReadOnlyPeriod = isPeriodReadOnly(
+    selectedPeriod,
+    catalogActivePeriod,
   );
 
   const openReceipt = (payment) => {
@@ -95,9 +106,11 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
   };
 
   const handleVerify = async (payment, decision) => {
-    if (isArchivedPeriod) {
+    if (isReadOnlyPeriod) {
       setActionError(
-        "Archived period is read-only. Switch to the current academic period to verify payments.",
+        periodState === "closed"
+          ? "Closed semester is read-only. Switch to the current semester to verify payments."
+          : "Archived academic year is read-only. Switch to the current academic year to verify payments.",
       );
       return;
     }
@@ -317,7 +330,10 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
             onChange={setSelectedPeriod}
             className="w-full sm:w-80"
           />
-          <ArchivedPeriodNote visible={isArchivedPeriod} />
+          <ArchivedPeriodNote
+            visible={isReadOnlyPeriod}
+            state={periodState}
+          />
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -555,16 +571,26 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
                         <>
                           <button
                             type="button"
-                            disabled={actionId === payment._id}
+                            disabled={actionId === payment._id || isReadOnlyPeriod}
                             onClick={() => handleVerify(payment, "Approved")}
+                            title={
+                              isReadOnlyPeriod
+                                ? "Closed or archived period is read-only."
+                                : undefined
+                            }
                             className="whitespace-nowrap rounded-md bg-emerald-700 px-2.5 py-1.5 text-[10px] font-black text-white hover:bg-emerald-800 disabled:opacity-50"
                           >
                             {actionId === payment._id ? "..." : "Verify"}
                           </button>
                           <button
                             type="button"
-                            disabled={actionId === payment._id}
+                            disabled={actionId === payment._id || isReadOnlyPeriod}
                             onClick={() => handleVerify(payment, "Rejected")}
+                            title={
+                              isReadOnlyPeriod
+                                ? "Closed or archived period is read-only."
+                                : undefined
+                            }
                             className="whitespace-nowrap rounded-md border border-rose-300 bg-white px-2.5 py-1.5 text-[10px] font-black text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                           >
                             Reject

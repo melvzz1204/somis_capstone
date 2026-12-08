@@ -116,6 +116,7 @@ const buildPreparedBy = (user) => ({
 // A submission stays editable and removable until a non-first reviewer acts on
 // it (or it is rejected and needs revision).
 const OPEN_STATUSES = [
+  "Draft",
   "Pending President Review",
   "Pending Adviser Review",
   "Rejected",
@@ -761,6 +762,46 @@ const validatePlan = (documentType, plan) => {
   return { data: { vision, mission, backgrounder, projects } };
 };
 
+// Drafts keep the Organization Plan editable before it is submitted. Only the
+// metadata is required; sections and projects may still be empty.
+const validateDraftFields = ({ documentType, title, schoolYear, plan }) => {
+  const normalizedType = normalizeDocumentType(documentType);
+  const normalizedTitle =
+    String(title || "").trim() || "Untitled Organization Plan";
+  const normalizedSchoolYear = String(schoolYear || "").trim();
+
+  if (!DOCUMENT_TYPES.includes(normalizedType)) {
+    return { error: "Select Annual Report or Organization Plan." };
+  }
+  if (normalizedType !== "Activity Plan") {
+    return { error: "Drafts are only available for Organization Plans." };
+  }
+  if (normalizedTitle.length > 150) {
+    return { error: "Title cannot exceed 150 characters." };
+  }
+  if (!isValidSchoolYear(normalizedSchoolYear)) {
+    return {
+      error:
+        "School year must use consecutive years in YYYY-YYYY format, for example 2026-2027.",
+    };
+  }
+
+  const projects = Array.isArray(plan?.projects) ? plan.projects : [];
+  return {
+    data: {
+      documentType: normalizedType,
+      title: normalizedTitle,
+      schoolYear: normalizedSchoolYear,
+      plan: {
+        vision: String(plan?.vision || "").trim(),
+        mission: String(plan?.mission || "").trim(),
+        backgrounder: String(plan?.backgrounder || "").trim(),
+        projects: projects.map(normalizePlanProject),
+      },
+    },
+  };
+};
+
 const validateFields = ({ documentType, title, schoolYear, semester, plan }) => {
   const normalizedType = normalizeDocumentType(documentType);
   const normalizedTitle = String(title || "").trim();
@@ -858,13 +899,24 @@ const createOrganizationDocument = async (req, res) => {
     const activePeriod = await getCurrentAcademicPeriod();
     const plan = parseJsonObject(req.body.plan);
     const requestedType = normalizeDocumentType(req.body.documentType);
+    const requestedAction = String(req.body.action || "")
+      .trim()
+      .toLowerCase();
+    const saveAsDraft = requestedAction === "draft";
     const period = resolveDocumentPeriod(requestedType, req.body, activePeriod);
-    const validation = validateFields({
-      ...req.body,
-      plan,
-      schoolYear: period.academicYear,
-      semester: period.semester,
-    });
+    const validation = saveAsDraft
+      ? validateDraftFields({
+          ...req.body,
+          plan,
+          schoolYear: period.academicYear,
+          semester: period.semester,
+        })
+      : validateFields({
+          ...req.body,
+          plan,
+          schoolYear: period.academicYear,
+          semester: period.semester,
+        });
     if (validation.error) {
       removeFiles(uploadedFiles);
       return res
@@ -910,12 +962,17 @@ const createOrganizationDocument = async (req, res) => {
         documentType: "Activity Plan",
         schoolYear: activePeriod.academicYear,
         status: { $ne: "Rejected" },
-      }).select("_id title status");
+      }).select("_id title status createdBy");
       if (existingPlan) {
         removeFiles(uploadedFiles);
+        const isOtherOfficersDraft =
+          existingPlan.status === "Draft" &&
+          String(existingPlan.createdBy || "") !== String(req.user._id);
         return res.status(409).json({
           success: false,
-          message: `An Organization Plan for AY ${activePeriod.academicYear} already exists. Edit or delete the current submission instead.`,
+          message: isOtherOfficersDraft
+            ? `An unfinished draft for AY ${activePeriod.academicYear} is being prepared by another officer. Ask them to continue or delete it.`
+            : `An Organization Plan for AY ${activePeriod.academicYear} already exists. Edit or delete the current submission instead.`,
         });
       }
     }
@@ -933,10 +990,9 @@ const createOrganizationDocument = async (req, res) => {
       });
     }
 
-    const initialStatus = getInitialStatus(
-      validation.data.documentType,
-      req.user.role,
-    );
+    const initialStatus = saveAsDraft
+      ? "Draft"
+      : getInitialStatus(validation.data.documentType, req.user.role);
     const document = await OrganizationDocument.create({
       ...validation.data,
       ...getDocumentPeriodFilter(validation.data.documentType, period),
@@ -954,8 +1010,9 @@ const createOrganizationDocument = async (req, res) => {
     await markDocumentSeen(req.user._id, document);
     return res.status(201).json({
       success: true,
-      message:
-        initialStatus === "Pending President Review"
+      message: saveAsDraft
+        ? `${documentTypeLabel(document.documentType)} draft saved.`
+        : initialStatus === "Pending President Review"
           ? `${documentTypeLabel(document.documentType)} submitted for organization president review.`
           : `${documentTypeLabel(document.documentType)} submitted for faculty adviser validation.`,
       data: document,
@@ -1043,6 +1100,25 @@ const getOrganizationDocuments = async (req, res) => {
           "Rejected",
         ],
       };
+    } else if (["secretary", "org_admin"].includes(req.user.role)) {
+      // Drafts are private to the officer who created them. Submitted records
+      // stay visible to the whole organization.
+      const draftFilter = {
+        $or: [
+          { status: { $ne: "Draft" } },
+          { status: "Draft", createdBy: req.user._id },
+        ],
+      };
+      query.$and = [
+        ...(Array.isArray(query.$and)
+          ? query.$and
+          : query.$and
+            ? [query.$and]
+            : []),
+        draftFilter,
+      ];
+    } else {
+      query.status = { $ne: "Draft" };
     }
 
     const documents = await populateDocument(
@@ -1109,7 +1185,19 @@ const updateOrganizationDocument = async (req, res) => {
       return res.status(409).json({
         success: false,
         message:
-          "Only submissions still awaiting their first reviewers, or rejected submissions, can be edited.",
+          "Only drafts, submissions still awaiting their first reviewers, or rejected submissions can be edited.",
+      });
+    }
+
+    const requestedAction = String(req.body.action || "")
+      .trim()
+      .toLowerCase();
+    const saveAsDraft = requestedAction === "draft";
+    if (saveAsDraft && document.status !== "Draft") {
+      removeFiles(uploadedFiles);
+      return res.status(409).json({
+        success: false,
+        message: "Draft save is only available for draft submissions.",
       });
     }
 
@@ -1136,7 +1224,9 @@ const updateOrganizationDocument = async (req, res) => {
         candidate[field] = req.body[field];
       }
     });
-    const validation = validateFields(candidate);
+    const validation = saveAsDraft
+      ? validateDraftFields(candidate)
+      : validateFields(candidate);
     if (validation.error) {
       removeFiles(uploadedFiles);
       return res
@@ -1209,6 +1299,7 @@ const updateOrganizationDocument = async (req, res) => {
       document.accomplishment?.rosterPhotos || []
     ).map((photo) => ({ ...photo.toObject?.(), _id: String(photo._id), filename: photo.filename }));
 
+    const isDraft = document.status === "Draft";
     const isResubmission = document.status === "Rejected";
     Object.assign(
       document,
@@ -1219,7 +1310,12 @@ const updateOrganizationDocument = async (req, res) => {
     if (accomplishment) {
       document.accomplishment = accomplishment;
     }
-    if (isResubmission) {
+    if (saveAsDraft) {
+      document.status = "Draft";
+      if (document.documentType === "Activity Plan") {
+        document.preparedBy = buildPreparedBy(req.user);
+      }
+    } else if (isDraft || isResubmission) {
       document.status = getInitialStatus(document.documentType, req.user.role);
       if (document.documentType === "Activity Plan") {
         document.preparedBy = buildPreparedBy(req.user);
@@ -1257,9 +1353,13 @@ const updateOrganizationDocument = async (req, res) => {
     await markDocumentSeen(req.user._id, document);
     return res.json({
       success: true,
-      message: isResubmission
-        ? `${documentTypeLabel(document.documentType)} revised and resubmitted for review.`
-        : `${documentTypeLabel(document.documentType)} updated successfully.`,
+      message: saveAsDraft
+        ? `${documentTypeLabel(document.documentType)} draft saved.`
+        : isDraft
+          ? `${documentTypeLabel(document.documentType)} submitted for review.`
+          : isResubmission
+            ? `${documentTypeLabel(document.documentType)} revised and resubmitted for review.`
+            : `${documentTypeLabel(document.documentType)} updated successfully.`,
       data: document,
     });
   } catch (error) {
@@ -1831,11 +1931,20 @@ const getOrganizationPlanStatus = async (req, res) => {
       req.user.organization,
       activePeriod.academicYear,
     );
-    const latest = await OrganizationDocument.findOne({
+    const latestFilter = {
       org: req.user.organization,
       documentType: "Activity Plan",
       schoolYear: activePeriod.academicYear,
-    })
+    };
+    if (["secretary", "org_admin"].includes(req.user.role)) {
+      latestFilter.$or = [
+        { status: { $ne: "Draft" } },
+        { status: "Draft", createdBy: req.user._id },
+      ];
+    } else {
+      latestFilter.status = { $ne: "Draft" };
+    }
+    const latest = await OrganizationDocument.findOne(latestFilter)
       .sort({ createdAt: -1 })
       .select("title status totalBudget createdAt updatedAt approvedAt")
       .lean();
@@ -1868,6 +1977,7 @@ const getOrganizationPlanProfile = async (req, res) => {
     const plans = await OrganizationDocument.find({
       org: req.user.organization,
       documentType: "Activity Plan",
+      status: { $ne: "Draft" },
     })
       .sort({ schoolYear: -1, createdAt: -1 })
       .limit(5)
@@ -1923,6 +2033,7 @@ module.exports = {
   resolveDocumentPeriod,
   buildAccomplishmentPayload,
   validateFields,
+  validateDraftFields,
   removeFiles,
   removeOrganizationDocumentFiles,
   getApprovedOrganizationPlan,

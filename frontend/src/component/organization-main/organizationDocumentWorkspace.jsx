@@ -24,12 +24,18 @@ import ResolutionRejectionModal from "./resolutionRejectionModal";
 import AccomplishmentReportModal from "./accomplishmentReportModal";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
+import {
+  getPeriodState,
+  isPeriodReadOnly,
+} from "../../util/academicPeriod";
 
 const apiOrigin = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api/v1"
 ).replace(/\/api\/v1\/?$/, "");
 
 const statusClasses = {
+  Draft: "border-slate-300 bg-slate-100 text-slate-700",
   "Pending President Review": "border-indigo-200 bg-indigo-50 text-indigo-800",
   "Pending Adviser Review": "border-blue-200 bg-blue-50 text-blue-800",
   "Pending Dean Review": "border-violet-200 bg-violet-50 text-violet-800",
@@ -151,13 +157,24 @@ export default function OrganizationDocumentWorkspace({
   });
   const { periods: academicPeriods, active: catalogActivePeriod } =
     useAcademicPeriods();
-  const isArchivedPeriod = Boolean(
-    catalogActivePeriod?.academicYear &&
-      (selectedPeriod.academicYear !== catalogActivePeriod.academicYear ||
-        selectedPeriod.semester !== catalogActivePeriod.semester),
+  const periodState = getPeriodState(selectedPeriod, catalogActivePeriod);
+  const isReadOnlyPeriod = isPeriodReadOnly(
+    selectedPeriod,
+    catalogActivePeriod,
   );
+  useActivePeriodSync(catalogActivePeriod, (period) => {
+    setSelectedPeriod((current) =>
+      current.academicYear === period.academicYear &&
+      current.semester === period.semester
+        ? current
+        : {
+            academicYear: period.academicYear,
+            semester: period.semester || "",
+          },
+    );
+  });
   const canManageActiveSubmissions =
-    canManageSubmissions && !isArchivedPeriod;
+    canManageSubmissions && !isReadOnlyPeriod;
   const isPlan = documentType === "Activity Plan";
   const hasActivePlan =
     isPlan && documents.some((item) => item.status !== "Rejected");
@@ -237,14 +254,20 @@ export default function OrganizationDocumentWorkspace({
   // Reviewers only work on their own stage. Submitters see the review stage
   // that currently holds their submission, plus the two final outcomes.
   const statusOptions = useMemo(() => {
-    if (isReviewer) {
+    if (isReviewer && !canManageSubmissions) {
       return ["All", config.expectedStatus, "Approved", "Rejected"];
     }
     const activeReviewStatuses = reviewStatusOrder.filter(
       (status) => (statusCounts[status] || 0) > 0,
     );
-    return ["All", ...activeReviewStatuses, "Approved", "Rejected"];
-  }, [config, isReviewer, statusCounts]);
+    return [
+      "All",
+      ...(canManageSubmissions && statusCounts.Draft ? ["Draft"] : []),
+      ...activeReviewStatuses,
+      "Approved",
+      "Rejected",
+    ];
+  }, [canManageSubmissions, config, isReviewer, statusCounts]);
 
   // A document can leave the stage the user filtered on, so fall back to All
   // instead of showing an empty list with no selected tab.
@@ -286,7 +309,7 @@ export default function OrganizationDocumentWorkspace({
     setIsModalOpen(true);
   };
 
-  const handleSaved = (savedDocument) => {
+  const handleSaved = (savedDocument, options = {}) => {
     setDocuments((current) => {
       const exists = current.some((item) => item._id === savedDocument._id);
       if (exists) {
@@ -296,8 +319,10 @@ export default function OrganizationDocumentWorkspace({
       }
       return [savedDocument, ...current];
     });
-    setIsModalOpen(false);
-    setEditingDocument(undefined);
+    if (options?.close !== false) {
+      setIsModalOpen(false);
+      setEditingDocument(undefined);
+    }
   };
 
   const handleDelete = async (item) => {
@@ -493,7 +518,7 @@ export default function OrganizationDocumentWorkspace({
         </div>
       </div>
 
-      <ArchivedPeriodNote visible={isArchivedPeriod} />
+      <ArchivedPeriodNote visible={isReadOnlyPeriod} state={periodState} />
 
       <div
         className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-1"
@@ -601,9 +626,12 @@ export default function OrganizationDocumentWorkspace({
                 isReviewer && item.status === config.expectedStatus;
               const canManage =
                 canManageActiveSubmissions &&
-                ["Pending President Review", "Pending Adviser Review", "Rejected"].includes(
-                  item.status,
-                );
+                [
+                  "Draft",
+                  "Pending President Review",
+                  "Pending Adviser Review",
+                  "Rejected",
+                ].includes(item.status);
               const isActing = actionId === item._id;
               const isExpanded = expandedDocuments.has(item._id);
               const hasPreparedBy =
@@ -646,9 +674,13 @@ export default function OrganizationDocumentWorkspace({
                           : ""}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-400">
-                        Submitted by{" "}
+                        {item.status === "Draft" ? "Last saved" : "Submitted by"}{" "}
                         {item.createdBy?.name || "Organization officer"} on{" "}
-                        {formatDate(item.createdAt)}
+                        {formatDate(
+                          item.status === "Draft"
+                            ? item.updatedAt
+                            : item.createdAt,
+                        )}
                       </p>
                     </div>
 
@@ -701,7 +733,11 @@ export default function OrganizationDocumentWorkspace({
                           onClick={() => openEditModal(item)}
                           className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
                         >
-                          {item.status === "Rejected" ? "Revise" : "Edit"}
+                          {item.status === "Rejected"
+                            ? "Revise"
+                            : item.status === "Draft"
+                              ? "Edit draft"
+                              : "Edit"}
                         </button>
                       )}
                       {item.status === "Rejected" &&

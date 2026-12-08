@@ -29,6 +29,28 @@ export function useActiveAcademicPeriod(organization) {
     return () => window.clearTimeout(timer);
   }, [loadPeriod, organization?._id]);
 
+  // A websocket event can be missed when a tab sleeps or reconnects. Refetch
+  // when the window regains focus and while the tab stays visible so the
+  // active period eventually catches up even without a reload.
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") loadPeriod();
+    };
+    const refreshOnFocus = () => loadPeriod();
+    const interval = window.setInterval(refreshWhenVisible, 30000);
+
+    window.addEventListener("focus", refreshOnFocus);
+    window.addEventListener("online", refreshOnFocus);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnFocus);
+      window.removeEventListener("online", refreshOnFocus);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [loadPeriod]);
+
   useRealtimeRefresh(["organizations"], loadPeriod);
 
   return period;

@@ -100,6 +100,36 @@ function getAcademicPeriodDateRange(period) {
   };
 }
 
+// Annual records (for example, Organization Plans) do not carry a semester.
+// They must not become a second, semester-less bucket when the same academic
+// year already has semester-scoped data. A plan-only year keeps one entry and
+// is labelled as Annual.
+function finalizeAcademicPeriodCatalog(periods = []) {
+  const list = Array.isArray(periods) ? periods : [];
+  const yearsWithSemester = new Set(
+    list
+      .filter((period) => String(period?.semester || "").trim())
+      .map((period) => period.academicYear),
+  );
+  const seen = new Set();
+
+  return list
+    .filter((period) => {
+      const academicYear = String(period?.academicYear || "").trim();
+      if (!academicYear) return false;
+      const semester = String(period?.semester || "").trim();
+      const key = `${academicYear}|${semester}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      if (semester) return true;
+      return !yearsWithSemester.has(academicYear);
+    })
+    .map((period) => ({
+      ...period,
+      annual: !String(period?.semester || "").trim(),
+    }));
+}
+
 module.exports = {
   SEMESTERS,
   getAutomaticAcademicPeriod,
@@ -107,5 +137,6 @@ module.exports = {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
   getAcademicPeriodDateRange,
+  finalizeAcademicPeriodCatalog,
   isValidAcademicYear,
 };

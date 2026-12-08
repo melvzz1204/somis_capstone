@@ -553,6 +553,14 @@ export default function StudentDashboard({ user: propsUser }) {
     useUnreadMeetings();
 
   const selectTab = (tab) => {
+    const pendingVerification =
+      studentProfile?.verification?.status === "Pending";
+    if (
+      pendingVerification &&
+      !["overview", "orgs"].includes(tab)
+    ) {
+      return;
+    }
     setActiveTab(tab);
     if (tab === "meetings") markAllViewed();
   };
@@ -565,6 +573,14 @@ export default function StudentDashboard({ user: propsUser }) {
   const [membership, setMembership] = useState(null);
   const [roster, setRoster] = useState([]);
   const [studentProfile, setStudentProfile] = useState(null);
+  const [dismissedVerificationStatus, setDismissedVerificationStatus] =
+    useState("");
+  const [verificationIdDocument, setVerificationIdDocument] = useState(null);
+  const [verificationCorDocument, setVerificationCorDocument] = useState(null);
+  const [verificationError, setVerificationError] = useState("");
+  const [verificationMessage, setVerificationMessage] = useState("");
+  const [isResubmittingVerification, setIsResubmittingVerification] =
+    useState(false);
   const [fees, setFees] = useState([]);
   const [attendanceFines, setAttendanceFines] = useState([]);
   const [attendanceFineTotal, setAttendanceFineTotal] = useState(0);
@@ -945,6 +961,20 @@ export default function StudentDashboard({ user: propsUser }) {
     refreshStudentData,
   );
 
+  // Adviser approval or rejection changes the student's membership state, so
+  // refresh the profile without waiting for a page reload.
+  const refreshVerificationState = useCallback(async () => {
+    try {
+      const data = await API.get("/orgmembers/mine");
+      setStudentProfile(data?.studentProfile || null);
+      setMembership(data?.membership || null);
+    } catch {
+      // Keep the last known verification state when the refresh fails.
+    }
+  }, []);
+
+  useRealtimeRefresh(["auth", "orgmembers"], refreshVerificationState);
+
   const submitAttendanceCode = async (code) => {
     if (!String(code || "").trim() || scanning) return;
     setScanning(true);
@@ -1314,6 +1344,47 @@ export default function StudentDashboard({ user: propsUser }) {
       (requirement) => !requirement.isSatisfied,
     ).length + (attendanceFineError ? 1 : 0);
 
+  const clearanceRequirementsPending = clearanceSummary.requirements.filter(
+    (requirement) => !requirement.isSatisfied,
+  ).length;
+  const clearanceStatusCard = clearanceFeeError
+    ? { label: "Unavailable", badge: "Try again later", tone: "rose" }
+    : clearanceSummary.requirements.length === 0
+      ? {
+          label: "Not yet available",
+          badge: "Pending setup",
+          tone: "slate",
+        }
+      : clearanceSummary.isCleared
+        ? {
+            label: "Cleared",
+            badge: "All requirements met",
+            tone: "emerald",
+          }
+        : {
+            label: `${clearanceRequirementsPending} pending`,
+            badge: "Incomplete requirements",
+            tone: "amber",
+          };
+  const clearanceToneClasses = {
+    slate: {
+      text: "text-slate-600",
+      badge: "text-slate-700 bg-slate-100 border-slate-200",
+    },
+    emerald: {
+      text: "text-emerald-700",
+      badge: "text-emerald-800 bg-emerald-50 border-emerald-200",
+    },
+    amber: {
+      text: "text-amber-700",
+      badge: "text-amber-800 bg-amber-50 border-amber-200",
+    },
+    rose: {
+      text: "text-rose-700",
+      badge: "text-rose-800 bg-rose-50 border-rose-200",
+    },
+  };
+
   const bulkEligibleFees = fees.filter((fee) => {
     if (fee.status !== "active") return false;
     if (fee.approvalStatus && fee.approvalStatus !== "approved") return false;
@@ -1510,8 +1581,183 @@ export default function StudentDashboard({ user: propsUser }) {
     }
   };
 
+  const handleResubmitVerification = async (event) => {
+    event.preventDefault();
+    setVerificationError("");
+    setVerificationMessage("");
+
+    if (!verificationIdDocument || !verificationCorDocument) {
+      setVerificationError(
+        "Upload both your valid ID and Certificate of Registration (COR).",
+      );
+      return;
+    }
+
+    setIsResubmittingVerification(true);
+    try {
+      const form = new FormData();
+      form.append("idDocument", verificationIdDocument);
+      form.append("corDocument", verificationCorDocument);
+      const result = await API.post("/auth/student-verification", form);
+      setStudentProfile((current) =>
+        current ? { ...current, verification: result.verification } : current,
+      );
+      setVerificationIdDocument(null);
+      setVerificationCorDocument(null);
+      setDismissedVerificationStatus("");
+      setVerificationMessage(
+        "Documents resubmitted. Your membership is pending adviser verification again.",
+      );
+    } catch (error) {
+      setVerificationError(
+        error.message || "Unable to resubmit your documents.",
+      );
+    } finally {
+      setIsResubmittingVerification(false);
+    }
+  };
+
+  const verificationStatus =
+    studentProfile?.verification?.status || "Verified";
+  const verificationRemarks = studentProfile?.verification?.remarks || "";
+  const verificationSubmittedAt =
+    studentProfile?.verification?.submittedAt || null;
+  const showVerificationGate =
+    ["Pending", "Rejected"].includes(verificationStatus) &&
+    dismissedVerificationStatus !== verificationStatus;
+
+  // While the membership is pending, only Overview and My Organization can be
+  // opened. Every other tab is visible but grayed out.
+  const verificationPending = verificationStatus === "Pending";
+  const lockedVerificationTabs = [
+    "events",
+    "meetings",
+    "fees",
+    "clearance",
+    "account",
+  ];
+  const isTabLocked = (tab) =>
+    verificationPending && lockedVerificationTabs.includes(tab);
+
   return (
     <div className="min-h-screen bg-[#FAFAFC] text-slate-800 font-sans flex">
+      {showVerificationGate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#9A6F16]">
+              Membership verification
+            </p>
+            <h2 className="mt-1 text-lg font-extrabold text-[#4A0E17]">
+              {verificationStatus === "Pending"
+                ? "Pending adviser verification"
+                : "Verification needs attention"}
+            </h2>
+
+            {verificationStatus === "Pending" ? (
+              <>
+                <p className="mt-3 text-sm leading-relaxed text-slate-600">
+                  Your registration and uploaded documents are waiting for your
+                  faculty adviser's review. You can browse your dashboard, but
+                  dues, events, and attendance unlock once you are verified.
+                </p>
+                {verificationSubmittedAt && (
+                  <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                    Submitted on{" "}
+                    {new Date(verificationSubmittedAt).toLocaleDateString(
+                      "en-PH",
+                      { dateStyle: "medium" },
+                    )}
+                  </p>
+                )}
+                {verificationMessage && (
+                  <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
+                    {verificationMessage}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDismissedVerificationStatus(verificationStatus)}
+                  className="mt-5 w-full rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-black text-white hover:bg-[#601520]"
+                >
+                  Continue to dashboard
+                </button>
+              </>
+            ) : (
+              <form onSubmit={handleResubmitVerification} className="mt-3 space-y-3">
+                <p className="text-sm leading-relaxed text-slate-600">
+                  Your adviser asked for changes before your membership can be
+                  verified:
+                </p>
+                {verificationRemarks && (
+                  <blockquote className="rounded-lg border-l-4 border-rose-400 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                    {verificationRemarks}
+                  </blockquote>
+                )}
+                {[
+                  ["Valid ID", setVerificationIdDocument, verificationIdDocument],
+                  [
+                    "Certificate of Registration (COR)",
+                    setVerificationCorDocument,
+                    verificationCorDocument,
+                  ],
+                ].map(([label, setter, file]) => (
+                  <label key={label} className="block">
+                    <span className="mb-1 block text-[11px] font-bold text-slate-700">
+                      {label} <span className="text-rose-600">*</span>
+                    </span>
+                    <input
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.webp,.pdf"
+                      onChange={(event) =>
+                        setter(event.target.files?.[0] || null)
+                      }
+                      className="w-full cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-[10px] text-slate-600 file:mr-2 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-2.5 file:py-1 file:text-[10px] file:font-bold file:text-white"
+                    />
+                    <span className="mt-1 block text-[10px] leading-relaxed text-slate-500">
+                      {label === "Valid ID"
+                        ? "Upload the front of your ID with your name, year level, section, and ID number clearly visible."
+                        : "Upload your COR with your name, program, year level, section, and student ID number clearly visible."}
+                    </span>
+                    {file && (
+                      <span className="mt-1 block truncate text-[10px] font-semibold text-emerald-700">
+                        {file.name}
+                      </span>
+                    )}
+                  </label>
+                ))}
+                {verificationError && (
+                  <p className="text-xs font-bold text-rose-600">
+                    {verificationError}
+                  </p>
+                )}
+                {verificationMessage && (
+                  <p className="text-xs font-bold text-emerald-700">
+                    {verificationMessage}
+                  </p>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="submit"
+                    disabled={isResubmittingVerification}
+                    className="flex-1 rounded-xl bg-[#4A0E17] px-4 py-2.5 text-xs font-black text-white hover:bg-[#601520] disabled:opacity-60"
+                  >
+                    {isResubmittingVerification
+                      ? "Submitting..."
+                      : "Resubmit documents"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedVerificationStatus(verificationStatus)}
+                    className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
       {/* SIDEBAR NAVIGATION */}
       <aside className="w-64 h-screen sticky top-0 self-start bg-[#4A0E17] border-r border-[#36080E] flex flex-col justify-between hidden md:flex shrink-0 p-6 text-white shadow-2xl overflow-y-auto">
         <div className="space-y-8">
@@ -1573,10 +1819,18 @@ export default function StudentDashboard({ user: propsUser }) {
 
             <button
               onClick={() => setActiveTab("events")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "events"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              disabled={isTabLocked("events")}
+              title={
+                isTabLocked("events")
+                  ? "Available after your adviser verifies your account"
+                  : undefined
+              }
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left ${
+                isTabLocked("events")
+                  ? "opacity-40 cursor-not-allowed"
+                  : activeTab === "events"
+                    ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md cursor-pointer"
+                    : "text-rose-100/80 hover:bg-[#58111A] hover:text-white cursor-pointer"
               }`}
             >
               <CalendarIcon
@@ -1590,10 +1844,18 @@ export default function StudentDashboard({ user: propsUser }) {
 
             <button
               onClick={() => selectTab("meetings")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "meetings"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              disabled={isTabLocked("meetings")}
+              title={
+                isTabLocked("meetings")
+                  ? "Available after your adviser verifies your account"
+                  : undefined
+              }
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left ${
+                isTabLocked("meetings")
+                  ? "opacity-40 cursor-not-allowed"
+                  : activeTab === "meetings"
+                    ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md cursor-pointer"
+                    : "text-rose-100/80 hover:bg-[#58111A] hover:text-white cursor-pointer"
               }`}
             >
               <MeetingIcon
@@ -1609,10 +1871,18 @@ export default function StudentDashboard({ user: propsUser }) {
 
             <button
               onClick={() => setActiveTab("fees")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "fees"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              disabled={isTabLocked("fees")}
+              title={
+                isTabLocked("fees")
+                  ? "Available after your adviser verifies your account"
+                  : undefined
+              }
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left ${
+                isTabLocked("fees")
+                  ? "opacity-40 cursor-not-allowed"
+                  : activeTab === "fees"
+                    ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md cursor-pointer"
+                    : "text-rose-100/80 hover:bg-[#58111A] hover:text-white cursor-pointer"
               }`}
             >
               <CreditCardIcon
@@ -1626,10 +1896,18 @@ export default function StudentDashboard({ user: propsUser }) {
 
             <button
               onClick={() => setActiveTab("clearance")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "clearance"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              disabled={isTabLocked("clearance")}
+              title={
+                isTabLocked("clearance")
+                  ? "Available after your adviser verifies your account"
+                  : undefined
+              }
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left ${
+                isTabLocked("clearance")
+                  ? "opacity-40 cursor-not-allowed"
+                  : activeTab === "clearance"
+                    ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md cursor-pointer"
+                    : "text-rose-100/80 hover:bg-[#58111A] hover:text-white cursor-pointer"
               }`}
             >
               <CheckCircleIcon
@@ -1644,10 +1922,18 @@ export default function StudentDashboard({ user: propsUser }) {
             </button>
             <button
               onClick={() => setActiveTab("account")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "account"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
+              disabled={isTabLocked("account")}
+              title={
+                isTabLocked("account")
+                  ? "Available after your adviser verifies your account"
+                  : undefined
+              }
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left ${
+                isTabLocked("account")
+                  ? "opacity-40 cursor-not-allowed"
+                  : activeTab === "account"
+                    ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md cursor-pointer"
+                    : "text-rose-100/80 hover:bg-[#58111A] hover:text-white cursor-pointer"
               }`}
             >
               <UserCircle className="h-4 w-4" />
@@ -1724,18 +2010,21 @@ export default function StudentDashboard({ user: propsUser }) {
               label: "Events",
               icon: <CalendarIcon />,
               count: activeEventCount,
+              disabled: isTabLocked("events"),
             },
             {
               id: "meetings",
               label: "Meetings",
               icon: <MeetingIcon />,
               count: unreadMeetingCount,
+              disabled: isTabLocked("meetings"),
             },
             {
               id: "fees",
               label: "Fees",
               icon: <CreditCardIcon />,
               count: activeFeeActivityCount,
+              disabled: isTabLocked("fees"),
             },
             {
               id: "clearance",
@@ -1743,8 +2032,14 @@ export default function StudentDashboard({ user: propsUser }) {
               shortLabel: "Clear",
               icon: <CheckCircleIcon />,
               count: pendingClearanceCount,
+              disabled: isTabLocked("clearance"),
             },
-            { id: "account", label: "Account", icon: <UserCircle /> },
+            {
+              id: "account",
+              label: "Account",
+              icon: <UserCircle />,
+              disabled: isTabLocked("account"),
+            },
           ]}
         />
 
@@ -1752,6 +2047,26 @@ export default function StudentDashboard({ user: propsUser }) {
           {/* METRIC CARDS GRID */}
           {activeTab === "overview" && (
             <div className="space-y-6">
+              {verificationPending && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-amber-100 text-amber-800">
+                      <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <p className="text-sm font-bold text-amber-900">
+                        Membership pending adviser verification
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-amber-800">
+                        Your valid ID and Certificate of Registration are waiting
+                        for your faculty adviser's review. Events, meetings,
+                        fees, clearance, and account settings will unlock once
+                        your membership is verified.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-1.5">
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
@@ -1785,19 +2100,36 @@ export default function StudentDashboard({ user: propsUser }) {
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => selectTab("clearance")}
+                  disabled={
+                    isTabLocked("clearance") ||
+                    clearanceSummary.requirements.length === 0 ||
+                    Boolean(clearanceFeeError)
+                  }
+                  className="space-y-1.5 rounded-2xl border border-slate-200/80 bg-white p-5 text-left shadow-xs transition enabled:cursor-pointer enabled:hover:border-[#4A0E17]/40 disabled:cursor-default"
+                >
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Clearance Status
                   </p>
-                  <div className="flex items-baseline justify-between">
-                    <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                      Not yet available
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2
+                      className={`text-2xl font-extrabold ${
+                        clearanceToneClasses[clearanceStatusCard.tone].text
+                      }`}
+                    >
+                      {clearanceStatusCard.label}
                     </h2>
-                    <span className="text-[11px] px-2 py-0.5 rounded-md font-bold text-slate-700 bg-slate-100 border border-slate-200">
-                      Pending setup
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-md font-bold border ${
+                        clearanceToneClasses[clearanceStatusCard.tone].badge
+                      }`}
+                    >
+                      {clearanceStatusCard.badge}
                     </span>
                   </div>
-                </div>
+                </button>
               </div>
 
               <section className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">

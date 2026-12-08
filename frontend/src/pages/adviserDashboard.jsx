@@ -14,6 +14,7 @@ import {
 import OrganizationDocumentWorkspace from "../component/organization-main/organizationDocumentWorkspace";
 import OrganizationMembers from "../component/organization-main/organizationMembers";
 import MeetingList from "../component/organization-main/meetingList";
+import StudentVerificationReview from "../component/organization-main/studentVerificationReview";
 import LogoutButton from "../component/logoutButton";
 import NavCountBadge from "../component/navCountBadge";
 import MobileTabBar from "../component/mobileTabBar";
@@ -504,6 +505,12 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
             icon: <UserPlusIcon />,
           },
           {
+            id: "verifications",
+            label: "Student Verification",
+            shortLabel: "Verify",
+            icon: <FileCheckIcon />,
+          },
+          {
             id: "dues",
             label: "Dues Approval",
             shortLabel: "Dues",
@@ -724,6 +731,10 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
               onReview={handleResolutionReview}
               reviewRole={portalRole}
             />
+          )}
+
+          {!isDean && activeTab === "verifications" && (
+            <StudentVerificationReview />
           )}
 
           {!isDean && activeTab === "officers" && (

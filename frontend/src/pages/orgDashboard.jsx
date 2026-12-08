@@ -2529,11 +2529,12 @@ export default function OrgDashboard() {
                 <label className="block font-bold text-[#4A0E17]">
                   ID Number <span className="text-rose-600">*</span>{" "}
                   <span className="font-normal text-slate-400">
-                    (202645874)
+                    (22B2611)
                   </span>
                   <input
                     name="presidentIdNumber"
                     required
+                    maxLength={7}
                     value={classForm.presidentIdNumber}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"
@@ -2640,11 +2641,12 @@ export default function OrgDashboard() {
                 <label className="block font-bold text-[#4A0E17]">
                   ID Number <span className="text-rose-600">*</span>{" "}
                   <span className="font-normal text-slate-400">
-                    (202645874)
+                    (22B2611)
                   </span>
                   <input
                     name="treasurerIdNumber"
                     required
+                    maxLength={7}
                     value={classForm.treasurerIdNumber}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"

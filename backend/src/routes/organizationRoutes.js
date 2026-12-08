@@ -549,10 +549,11 @@ router.post(
       const treasurerName = formatOfficerName(treasurer);
 
       const academicError =
-        "Each officer also needs an ID number, year level, an 11-digit contact number, and a birthdate (same details as regular member registration).";
+        "Each officer also needs a 7-character ID number, year level, an 11-digit contact number, and a birthdate (same details as regular member registration).";
       for (const officer of [president, treasurer]) {
         if (
           !officer.idNumber ||
+          officer.idNumber.length !== 7 ||
           !officer.yearLevel ||
           !/^\d{11}$/.test(officer.contactNumber) ||
           !officer.birthDate

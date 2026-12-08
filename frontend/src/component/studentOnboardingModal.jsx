@@ -178,6 +178,37 @@ export default function StudentOnboardingModal({
     birthDate: "",
     officialEmail: "",
   });
+  const [idDocument, setIdDocument] = useState(null);
+  const [corDocument, setCorDocument] = useState(null);
+  const [documentError, setDocumentError] = useState("");
+  const [emailTouched, setEmailTouched] = useState(false);
+
+  const MAX_VERIFICATION_DOCUMENT_BYTES = 5 * 1024 * 1024;
+  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const normalizedEmailValue = formData.officialEmail.trim().toLowerCase();
+  const isEmailComplete = EMAIL_PATTERN.test(normalizedEmailValue);
+  // The domain notice only appears after the student finishes typing the email.
+  const showEmailDomainNotice = emailTouched && isEmailComplete;
+  const isInstitutionalEmail =
+    normalizedEmailValue.endsWith("@marsu.edu.ph") ||
+    normalizedEmailValue.endsWith("@marstateu.edu.ph");
+  const requiresVerificationDocuments =
+    Boolean(normalizedEmailValue) && !isInstitutionalEmail;
+
+  const handleVerificationDocument = (setter, file) => {
+    if (!file) {
+      setter(null);
+      return;
+    }
+    if (file.size > MAX_VERIFICATION_DOCUMENT_BYTES) {
+      const message = "Each document must be 5 MB or smaller.";
+      setDocumentError(message);
+      showToast(message, "error");
+      return;
+    }
+    setDocumentError("");
+    setter(file);
+  };
 
   useEffect(() => {
     const stepUpdate = window.setTimeout(() => setStep(initialStep), 0);
@@ -288,10 +319,22 @@ export default function StudentOnboardingModal({
     }
 
     setEmailError("");
+    if (formData.idNumber.trim().length !== 7) {
+      showToast("Student ID number must be exactly 7 characters.", "error");
+      return;
+    }
     if (!isValidContactNumber(formData.contactNumber)) {
       const contactError = CONTACT_NUMBER_ERROR;
       showToast(contactError, "error");
       setIsSubmitting(false);
+      return;
+    }
+
+    if (requiresVerificationDocuments && (!idDocument || !corDocument)) {
+      const message =
+        "Upload your valid ID and Certificate of Registration (COR) to register with a non-institutional email.";
+      setDocumentError(message);
+      showToast(message, "error");
       return;
     }
 
@@ -319,7 +362,19 @@ export default function StudentOnboardingModal({
     };
 
     try {
-      const { data } = await API.post("/auth/register-student", payload);
+      const registrationForm = new FormData();
+      Object.entries(payload).forEach(([key, value]) => {
+        registrationForm.append(key, value ?? "");
+      });
+      if (requiresVerificationDocuments) {
+        registrationForm.append("idDocument", idDocument);
+        registrationForm.append("corDocument", corDocument);
+      }
+
+      const { data } = await API.post(
+        "/auth/register-student",
+        registrationForm,
+      );
       const emailSent = data?.emailSent !== false;
       setSetupEmailSent(emailSent);
       showToast(
@@ -742,14 +797,17 @@ export default function StudentOnboardingModal({
                     Student ID Number{" "}
                     <span className="text-rose-600">*</span>{" "}
                     <span className="font-normal text-slate-400">
-                      (202645874)
+                      (22B2611)
                     </span>
                   </label>
                   <input
                     type="text"
                     required
+                    maxLength={7}
                     value={formData.idNumber}
-                    onChange={(e) => updateForm("idNumber", e.target.value)}
+                    onChange={(e) =>
+                      updateForm("idNumber", e.target.value.slice(0, 7))
+                    }
                     className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#4A0E17] font-medium placeholder:text-slate-400 shadow-sm"
                   />
                 </div>
@@ -820,6 +878,7 @@ export default function StudentOnboardingModal({
                     updateForm("officialEmail", e.target.value);
                     if (emailError) setEmailError("");
                   }}
+                  onBlur={() => setEmailTouched(true)}
                   className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#4A0E17] font-medium placeholder:text-slate-400 shadow-sm"
                 />
                 {emailError ? (
@@ -832,6 +891,77 @@ export default function StudentOnboardingModal({
                   </p>
                 )}
               </div>
+
+              {showEmailDomainNotice && (
+                <div className="sm:col-span-2">
+                  {isInstitutionalEmail ? (
+                    <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[11px] font-semibold text-emerald-800">
+                      Institutional account detected. No document upload is
+                      needed.
+                    </p>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                      <p className="text-xs font-bold text-amber-900">
+                        Verification documents required
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-amber-800">
+                        This email is not an institutional MarSU account. Upload
+                        your valid ID and Certificate of Registration (COR). Your
+                        membership will stay pending until your faculty adviser
+                        verifies them.
+                      </p>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {[
+                          [
+                            "Valid ID",
+                            idDocument,
+                            setIdDocument,
+                            "id",
+                          ],
+                          [
+                            "Certificate of Registration (COR)",
+                            corDocument,
+                            setCorDocument,
+                            "cor",
+                          ],
+                        ].map(([label, file, setter, key]) => (
+                          <label key={key} className="block">
+                            <span className="mb-1 block text-[11px] font-bold text-amber-900">
+                              {label} <span className="text-rose-600">*</span>
+                            </span>
+                            <input
+                              type="file"
+                              accept=".png,.jpg,.jpeg,.webp,.pdf"
+                              onChange={(event) =>
+                                handleVerificationDocument(
+                                  setter,
+                                  event.target.files?.[0] || null,
+                                )
+                              }
+                              className="w-full cursor-pointer rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-[10px] text-slate-600 file:mr-2 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-2.5 file:py-1 file:text-[10px] file:font-bold file:text-white"
+                            />
+                            <span className="mt-1 block text-[10px] leading-relaxed text-amber-800">
+                              {key === "id"
+                                ? "Upload the front of your ID with your name, year level, section, and ID number clearly visible."
+                                : "Upload your COR with your name, program, year level, section, and student ID number clearly visible."}
+                            </span>
+                            {file && (
+                              <span className="mt-1 block truncate text-[10px] font-semibold text-emerald-700">
+                                {file.name}
+                              </span>
+                            )}
+                          </label>
+                        ))}
+                      </div>
+                      {documentError && (
+                        <p className="text-[11px] font-bold text-rose-600">
+                          {documentError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <button
@@ -882,6 +1012,12 @@ export default function StudentOnboardingModal({
               <p className="text-xs font-bold text-[#4A0E17] bg-rose-50/60 py-1.5 px-3 rounded-lg border border-rose-200/50 inline-block">
                 {formData.officialEmail}
               </p>
+              {requiresVerificationDocuments && (
+                <p className="mx-auto max-w-sm rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] font-semibold leading-relaxed text-amber-900">
+                  Your membership is pending adviser verification. You will get
+                  another email once your valid ID and COR are approved.
+                </p>
+              )}
             </div>
 
             <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl text-left space-y-2 text-xs">

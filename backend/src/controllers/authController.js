@@ -4,6 +4,10 @@ const Organization = require("../models/OrganizationModels");
 const College = require("../models/College");
 const Member = require("../models/MemberOrganization");
 const { normalizeSection } = require("../util/academicSection");
+const {
+  toVerificationDocument,
+  removeVerificationFile,
+} = require("../middleware/studentVerificationUpload");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -46,6 +50,13 @@ const checkDualMembership = async (user) => {
 // 1. REGISTER STUDENT FUNCTION
 // ==========================================
 exports.registerStudent = async (req, res) => {
+  const idVerificationFile = req.files?.idDocument?.[0] || null;
+  const corVerificationFile = req.files?.corDocument?.[0] || null;
+  const verificationFiles = [idVerificationFile, corVerificationFile].filter(
+    Boolean,
+  );
+  let keepVerificationFiles = false;
+
   try {
     const {
       firstName,
@@ -84,6 +95,19 @@ exports.registerStudent = async (req, res) => {
       return res.status(400).json({
         message:
           "Use your MarSU email (@marsu.edu.ph or @marstateu.edu.ph), or an approved Gmail address.",
+      });
+    }
+
+    // Institutional accounts are trusted. Other accounts must upload an ID and
+    // COR for adviser verification before they join dues and events.
+    const isInstitutionalEmail =
+      normalizedEmail.endsWith("@marsu.edu.ph") ||
+      normalizedEmail.endsWith("@marstateu.edu.ph");
+
+    if (!isInstitutionalEmail && verificationFiles.length < 2) {
+      return res.status(400).json({
+        message:
+          "Upload your valid ID and Certificate of Registration (COR) to register with a non-institutional email.",
       });
     }
 
@@ -132,6 +156,13 @@ exports.registerStudent = async (req, res) => {
       });
     }
 
+    const normalizedIdNumber = String(studentIdNumber || "").trim();
+    if (normalizedIdNumber.length !== 7) {
+      return res.status(400).json({
+        message: "Student ID number must be exactly 7 characters.",
+      });
+    }
+
     const normalizedContactNumber = String(contactNumber || "").trim();
     if (!/^\d{11}$/.test(normalizedContactNumber)) {
       return res.status(400).json({
@@ -148,7 +179,9 @@ exports.registerStudent = async (req, res) => {
         .json({ message: "An account with this email already exists." });
     }
 
-    const existingID = await StudentProfile.findOne({ studentIdNumber });
+    const existingID = await StudentProfile.findOne({
+      studentIdNumber: normalizedIdNumber,
+    });
     if (existingID) {
       return res
         .status(400)
@@ -195,7 +228,7 @@ exports.registerStudent = async (req, res) => {
       middleInitial,
       lastName,
       suffix,
-      studentIdNumber,
+      studentIdNumber: normalizedIdNumber,
       contactNumber: normalizedContactNumber,
       birthDate,
       college,
@@ -203,6 +236,19 @@ exports.registerStudent = async (req, res) => {
       program: normalizedProgram,
       section: normalizedSection,
       yearLevel,
+      verification: isInstitutionalEmail
+        ? { status: "Verified", source: "institutional" }
+        : {
+            status: "Pending",
+            source: "documents",
+            submittedAt: new Date(),
+          },
+      idDocument: isInstitutionalEmail
+        ? undefined
+        : toVerificationDocument(idVerificationFile),
+      corDocument: isInstitutionalEmail
+        ? undefined
+        : toVerificationDocument(corVerificationFile),
     });
 
     // 8. Add or synchronize the student in the organization's official roster.
@@ -213,7 +259,7 @@ exports.registerStudent = async (req, res) => {
       },
       {
         $set: {
-          idNumber: studentIdNumber,
+          idNumber: normalizedIdNumber,
           name: formattedName,
           surname: String(lastName || "").trim(),
           firstName: String(firstName || "").trim(),
@@ -224,6 +270,7 @@ exports.registerStudent = async (req, res) => {
           program: normalizedProgram,
           section: normalizedSection,
           hasAccount: true,
+          verificationStatus: isInstitutionalEmail ? "Verified" : "Pending",
         },
         $setOnInsert: {
           role: "Member",
@@ -242,15 +289,31 @@ exports.registerStudent = async (req, res) => {
     // email / student-ID guards even though their account already exists.
     const setupLink = createSetupUrl(rawToken);
     let emailSent = true;
+    const verificationNote = isInstitutionalEmail
+      ? ""
+      : `
+          <div style="margin: 18px 0; border-left: 3px solid #D4AF37; background: #FFF8E1; padding: 12px 16px;">
+            <p style="margin: 0; font-weight: bold; color: #7A610D;">Membership pending adviser verification</p>
+            <p style="margin: 6px 0 0; font-size: 13px;">
+              We received your valid ID and Certificate of Registration (COR).
+              Your membership will stay pending until your faculty adviser
+              verifies them. You can sign in to check your status.
+            </p>
+          </div>
+        `;
 
     try {
       await sendEmail({
         to: normalizedEmail,
-        subject: "MarSU SOMIS - Account Setup Link",
+        subject: isInstitutionalEmail
+          ? "MarSU SOMIS - Account Setup Link"
+          : "MarSU SOMIS - Registration received (pending verification)",
         html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
           <h2 style="color: #4A0E17;">Welcome to MarSU SOMIS Portal</h2>
-          <p>Your student registration request has been received. Please click the button below to configure your account password and activate access:</p>
+          <p>Your student registration request has been received.</p>
+          ${verificationNote}
+          <p>Please click the button below to configure your account password and sign in:</p>
           <p style="margin: 25px 0;">
             <a href="${setupLink}" style="background-color: #4A0E17; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block;">
               Set Up Account Password
@@ -269,9 +332,45 @@ exports.registerStudent = async (req, res) => {
       console.error(`Manual setup link for ${normalizedEmail}: ${setupLink}`);
     }
 
+    // Let the adviser know a non-institutional registration is waiting.
+    if (!isInstitutionalEmail) {
+      try {
+        const adviser = await User.findOne({
+          organization: selectedOrganization._id,
+          role: "adviser",
+          status: "Active",
+        })
+          .select("email name")
+          .lean();
+
+        if (adviser?.email) {
+          await sendEmail({
+            to: adviser.email,
+            subject: `New student registration awaiting verification - ${selectedOrganization.acronym || "Organization"}`,
+            html: `
+              <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
+                <h2 style="color: #4A0E17;">New student registration</h2>
+                <p><strong>${formattedName}</strong> (${normalizedIdNumber}) registered for
+                ${selectedOrganization.name} using a non-institutional email.</p>
+                <p>Their valid ID and Certificate of Registration are waiting for
+                your review in the Student Verification tab of your dashboard.</p>
+              </div>
+            `,
+          });
+        }
+      } catch (adviserEmailError) {
+        console.error(
+          `Adviser notification failed for ${selectedOrganization._id}: ${adviserEmailError.message}`,
+        );
+      }
+    }
+
+    keepVerificationFiles = !isInstitutionalEmail;
+
     return res.status(201).json({
       success: true,
       emailSent,
+      verificationStatus: isInstitutionalEmail ? "Verified" : "Pending",
       message: emailSent
         ? "Registration successful. Setup link sent to email."
         : "Registration successful, but the setup email could not be sent. Please contact the administrator to receive your setup link.",
@@ -286,6 +385,10 @@ exports.registerStudent = async (req, res) => {
     return res
       .status(500)
       .json({ message: "Internal server error during registration." });
+  } finally {
+    if (!keepVerificationFiles) {
+      verificationFiles.forEach(removeVerificationFile);
+    }
   }
 };
 
@@ -715,6 +818,77 @@ exports.resetPassword = async (req, res) => {
   } catch (error) {
     console.error("Reset password error:", error);
     return res.status(500).json({ message: "Failed to reset password." });
+  }
+};
+
+// ==========================================
+// RESUBMIT STUDENT VERIFICATION DOCUMENTS
+// ==========================================
+exports.resubmitStudentVerification = async (req, res) => {
+  const idFile = req.files?.idDocument?.[0] || null;
+  const corFile = req.files?.corDocument?.[0] || null;
+  let saved = false;
+
+  try {
+    const profile = await StudentProfile.findOne({ user: req.user._id });
+    if (!profile) {
+      return res
+        .status(404)
+        .json({ message: "Student profile not found." });
+    }
+
+    if (profile.verification?.status === "Verified") {
+      return res.status(400).json({
+        message: "Your membership is already verified.",
+      });
+    }
+
+    if (!idFile || !corFile) {
+      return res.status(400).json({
+        message: "Upload both your valid ID and Certificate of Registration.",
+      });
+    }
+
+    // Replace the previous documents instead of keeping stale copies.
+    removeVerificationFile(profile.idDocument);
+    removeVerificationFile(profile.corDocument);
+
+    profile.idDocument = toVerificationDocument(idFile);
+    profile.corDocument = toVerificationDocument(corFile);
+    profile.verification = {
+      status: "Pending",
+      source: "documents",
+      remarks: "",
+      submittedAt: new Date(),
+      reviewedAt: null,
+      reviewedBy: null,
+    };
+    await profile.save();
+
+    await Member.updateOne(
+      {
+        organization: profile.organization,
+        email: String(req.user.email || "").toLowerCase().trim(),
+      },
+      { $set: { verificationStatus: "Pending" } },
+    );
+
+    saved = true;
+    return res.json({
+      success: true,
+      message:
+        "Documents resubmitted. Your membership is pending adviser verification again.",
+      verification: profile.verification,
+    });
+  } catch (error) {
+    console.error("Resubmit student verification error:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not resubmit your documents." });
+  } finally {
+    if (!saved) {
+      [idFile, corFile].filter(Boolean).forEach(removeVerificationFile);
+    }
   }
 };
 

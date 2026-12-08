@@ -603,6 +603,17 @@ export default function OrganizationMembers({
     )
       return;
 
+    if (
+      !["Faculty Adviser", "Department Dean"].includes(formData.role) &&
+      formData.idNumber.trim() &&
+      formData.idNumber.trim().length !== 7
+    ) {
+      const message = "ID number must be exactly 7 characters.";
+      setErrorMessage(message);
+      showToast?.(message, "error");
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage("");
 
@@ -1282,14 +1293,18 @@ export default function OrganizationMembers({
                     <label className="block font-bold text-slate-700 mb-1">
                       ID Number{" "}
                       <span className="font-normal text-slate-400">
-                        (202645874)
+                        (22B2611)
                       </span>
                     </label>
                     <input
                       type="text"
+                      maxLength={7}
                       value={formData.idNumber}
                       onChange={(e) =>
-                        setFormData({ ...formData, idNumber: e.target.value })
+                        setFormData({
+                          ...formData,
+                          idNumber: e.target.value.slice(0, 7),
+                        })
                       }
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] font-medium text-slate-800"
                     />

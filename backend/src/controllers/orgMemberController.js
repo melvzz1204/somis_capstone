@@ -1,4 +1,6 @@
 const { sendEmail } = require("../config/nodeMailer.js");
+const fs = require("fs");
+const path = require("path");
 const { createSetupUrl } = require("../config/frontendUrl");
 const crypto = require("crypto");
 const Member = require("../models/MemberOrganization.js");
@@ -1019,6 +1021,17 @@ exports.addMember = async (req, res) => {
       });
     }
 
+    const normalizedIdNumber = String(idNumber || "").trim();
+    if (
+      !isFacultySignatory &&
+      normalizedIdNumber &&
+      normalizedIdNumber.length !== 7
+    ) {
+      return res.status(400).json({
+        message: "ID number must be exactly 7 characters.",
+      });
+    }
+
     // Class rosters auto-include onboarded parent members by section, so
     // reject rows that would duplicate an existing listing.
     if (req.user?.role === "org_admin") {
@@ -1061,7 +1074,7 @@ exports.addMember = async (req, res) => {
     const avatarPath = await processAvatar(req.file);
 
     const memberFields = {
-      idNumber: isFacultySignatory ? "" : idNumber || "",
+      idNumber: isFacultySignatory ? "" : normalizedIdNumber,
       name: displayName,
       surname: hasStructuredName ? cleanNamePart(surname) : "",
       firstName: hasStructuredName ? cleanNamePart(firstName) : "",
@@ -1268,7 +1281,19 @@ exports.updateMember = async (req, res) => {
       });
     }
 
-    if (idNumber !== undefined) member.idNumber = idNumber;
+    if (idNumber !== undefined) {
+      const normalizedIdNumber = String(idNumber || "").trim();
+      if (
+        normalizedIdNumber &&
+        !["Faculty Adviser", "Department Dean"].includes(member.role) &&
+        normalizedIdNumber.length !== 7
+      ) {
+        return res.status(400).json({
+          message: "ID number must be exactly 7 characters.",
+        });
+      }
+      member.idNumber = normalizedIdNumber;
+    }
 
     const previousRole = member.role;
     const isPresident = previousRole === "President";
@@ -1803,5 +1828,250 @@ exports.setupAccount = async (req, res) => {  try {
     return res.status(500).json({
       message: error.message || "Failed to setup account.",
     });
+  }
+};
+
+// ==========================================
+// STUDENT MEMBERSHIP VERIFICATION (ADVISER)
+// ==========================================
+const VERIFICATION_STATUSES = ["Pending", "Rejected", "Verified"];
+
+exports.listStudentVerifications = async (req, res) => {
+  try {
+    const organizationId = req.user?.organization;
+    if (!organizationId) {
+      return res
+        .status(400)
+        .json({ message: "Organization context is required." });
+    }
+
+    const requestedStatus = String(req.query.status || "Pending").trim();
+    const status = VERIFICATION_STATUSES.includes(requestedStatus)
+      ? requestedStatus
+      : "Pending";
+
+    const profiles = await StudentProfile.find({
+      organization: organizationId,
+      "verification.source": "documents",
+      "verification.status": status,
+    })
+      .populate("user", "name email status")
+      .sort({ "verification.submittedAt": 1, createdAt: 1 })
+      .lean();
+
+    const statusCounts = await StudentProfile.aggregate([
+      {
+        $match: {
+          organization: organizationId,
+          "verification.source": "documents",
+        },
+      },
+      { $group: { _id: "$verification.status", count: { $sum: 1 } } },
+    ]);
+    const counts = { Pending: 0, Rejected: 0, Verified: 0 };
+    statusCounts.forEach((row) => {
+      if (row._id && Object.hasOwn(counts, row._id)) {
+        counts[row._id] = row.count;
+      }
+    });
+
+    const emails = profiles
+      .map((profile) => String(profile.user?.email || "").toLowerCase().trim())
+      .filter(Boolean);
+    const members = await Member.find({
+      organization: organizationId,
+      email: { $in: emails },
+    })
+      .select("email idNumber section program year role")
+      .lean();
+    const memberByEmail = new Map(
+      members.map((member) => [
+        String(member.email || "").toLowerCase().trim(),
+        member,
+      ]),
+    );
+
+    const data = profiles.map((profile) => {
+      const email = String(profile.user?.email || "").toLowerCase().trim();
+      const member = memberByEmail.get(email) || null;
+      return {
+        _id: profile._id,
+        name: profile.user?.name || "",
+        email: profile.user?.email || "",
+        studentIdNumber: profile.studentIdNumber || member?.idNumber || "",
+        program: profile.program || member?.program || "",
+        section: profile.section || member?.section || "",
+        yearLevel: profile.yearLevel || member?.year || "",
+        status: profile.verification?.status || "Pending",
+        remarks: profile.verification?.remarks || "",
+        submittedAt:
+          profile.verification?.submittedAt || profile.createdAt || null,
+        hasIdDocument: Boolean(profile.idDocument?.filename),
+        hasCorDocument: Boolean(profile.corDocument?.filename),
+        memberId: member?._id || null,
+      };
+    });
+
+    return res.json({ success: true, count: data.length, counts, data });
+  } catch (error) {
+    console.error("Error listing student verifications:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not load student verifications." });
+  }
+};
+
+exports.reviewStudentVerification = async (req, res) => {
+  try {
+    const organizationId = req.user?.organization;
+    if (!organizationId) {
+      return res
+        .status(400)
+        .json({ message: "Organization context is required." });
+    }
+
+    const decision = String(req.body?.decision || "").trim().toLowerCase();
+    if (!["approve", "reject"].includes(decision)) {
+      return res
+        .status(400)
+        .json({ message: "Choose whether to approve or reject." });
+    }
+    const remarks = String(req.body?.remarks || "").trim();
+    if (decision === "reject" && !remarks) {
+      return res
+        .status(400)
+        .json({ message: "Add remarks so the student knows what to fix." });
+    }
+
+    const profile = await StudentProfile.findOne({
+      _id: req.params.id,
+      organization: organizationId,
+    }).populate("user", "name email");
+    if (!profile) {
+      return res
+        .status(404)
+        .json({ message: "Student verification not found." });
+    }
+    if (profile.verification?.status === "Verified") {
+      return res
+        .status(409)
+        .json({ message: "This student is already verified." });
+    }
+
+    const approved = decision === "approve";
+    profile.verification.status = approved ? "Verified" : "Rejected";
+    profile.verification.remarks = approved ? "" : remarks;
+    profile.verification.reviewedAt = new Date();
+    profile.verification.reviewedBy = req.user._id;
+    await profile.save();
+
+    const email = String(profile.user?.email || "").toLowerCase().trim();
+    const member = await Member.findOne({
+      organization: organizationId,
+      email,
+    });
+    if (member) {
+      member.verificationStatus = approved ? "Verified" : "Rejected";
+      await member.save();
+      if (approved) {
+        await addMemberToActiveFeesSafe(member);
+      }
+    }
+    invalidateRosterCache(organizationId);
+
+    if (email) {
+      try {
+        await sendEmail({
+          to: email,
+          subject: approved
+            ? "MarSU SOMIS - Membership verified"
+            : "MarSU SOMIS - Membership verification needs attention",
+          html: `
+            <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
+              <h2 style="color: #4A0E17;">${
+                approved
+                  ? "Membership verified"
+                  : "Verification needs attention"
+              }</h2>
+              ${
+                approved
+                  ? "<p>Your student membership has been verified. You can now take part in dues, events, and other organization activities.</p>"
+                  : `<p>Your adviser reviewed your submitted ID and COR and asked for changes:</p>
+                     <blockquote style="border-left: 3px solid #4A0E17; margin: 12px 0; padding: 8px 12px; background: #faf7f7;">${remarks}</blockquote>
+                     <p>Open your dashboard to resubmit your valid ID and Certificate of Registration.</p>`
+              }
+            </div>
+          `,
+        });
+      } catch (emailError) {
+        console.error(
+          `Verification email failed for ${email}: ${emailError.message}`,
+        );
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: approved
+        ? "Student membership verified."
+        : "Student verification rejected. The student can resubmit.",
+      data: {
+        _id: profile._id,
+        status: profile.verification.status,
+        remarks: profile.verification.remarks,
+      },
+    });
+  } catch (error) {
+    console.error("Error reviewing student verification:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not save the verification decision." });
+  }
+};
+
+exports.getStudentVerificationDocument = async (req, res) => {
+  try {
+    const organizationId = req.user?.organization;
+    const documentType =
+      req.params.type === "id"
+        ? "idDocument"
+        : req.params.type === "cor"
+          ? "corDocument"
+          : "";
+
+    if (!organizationId || !documentType) {
+      return res.status(400).json({ message: "Invalid document request." });
+    }
+
+    const profile = await StudentProfile.findOne({
+      _id: req.params.id,
+      organization: organizationId,
+    }).lean();
+    const document = profile?.[documentType];
+    if (!document?.filename) {
+      return res.status(404).json({ message: "Document not found." });
+    }
+
+    const filePath = path.join(process.cwd(), String(document.path || ""));
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ message: "Document file is missing." });
+    }
+
+    res.setHeader(
+      "Content-Type",
+      document.mimetype || "application/octet-stream",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${encodeURIComponent(
+        document.originalName || document.filename,
+      )}"`,
+    );
+    return res.sendFile(filePath);
+  } catch (error) {
+    console.error("Error serving a verification document:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not load the verification document." });
   }
 };

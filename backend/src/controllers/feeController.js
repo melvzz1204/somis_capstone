@@ -64,6 +64,8 @@ const resolveTargetMembers = async (orgId, targetYearLevel) => {
   const rosterQuery = {
     organization: { $in: scopedOrganizationIds },
     role: { $nin: ["Faculty Adviser", "Department Dean"] },
+    // Pending or rejected registrations are not billed yet.
+    verificationStatus: { $nin: ["Pending", "Rejected"] },
   };
   if (targetYearLevel !== "All") rosterQuery.year = targetYearLevel;
 

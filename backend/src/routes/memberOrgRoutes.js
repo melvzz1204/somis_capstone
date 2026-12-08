@@ -31,6 +31,26 @@ router.get(
   memberController.lookupStudent,
 );
 
+// 4b. Student verification review (adviser)
+router.get(
+  "/verifications",
+  protect,
+  authorize("adviser"),
+  memberController.listStudentVerifications,
+);
+router.patch(
+  "/verifications/:id",
+  protect,
+  authorize("adviser"),
+  memberController.reviewStudentVerification,
+);
+router.get(
+  "/verifications/:id/document/:type",
+  protect,
+  authorize("adviser"),
+  memberController.getStudentVerificationDocument,
+);
+
 // 4b. Serve a single member avatar image (lazy-loaded by the roster UI)
 router.get("/:id/avatar", protect, memberController.getMemberAvatar);
 

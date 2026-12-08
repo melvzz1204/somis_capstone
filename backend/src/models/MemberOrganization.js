@@ -93,6 +93,14 @@ const memberSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // Mirrors StudentProfile.verification.status for roster badges and dues
+    // targeting. Legacy rows keep the default and are treated as verified.
+    verificationStatus: {
+      type: String,
+      enum: ["Verified", "Pending", "Rejected"],
+      default: "Verified",
+      index: true,
+    },
   },
   { timestamps: true },
 );

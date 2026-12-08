@@ -33,6 +33,17 @@ const getProjectLabel = (project) =>
 
 const YEAR_OPTIONS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"];
 
+// Standard meeting venues. "Others" reveals a free-text field for custom
+// locations chosen by the organization leader.
+const MEETING_VENUES = [
+  "AVR",
+  "Gymnasium",
+  "Student Center",
+  "Classroom",
+  "Outdoor Grounds",
+  "Off-Campus / Virtual",
+];
+
 const formatDateTime = (value) =>
   new Date(value).toLocaleString("en-PH", {
     timeZone: "Asia/Manila",
@@ -196,6 +207,20 @@ export default function MeetingManager() {
           ? capitalizeTitle(event.target.value)
           : event.target.value,
     }));
+
+  const venueIsKnown = MEETING_VENUES.includes(form.venue);
+  const venueSelection = form.venue
+    ? venueIsKnown
+      ? form.venue
+      : "Others"
+    : "";
+
+  const handleVenueSelect = (value) => {
+    setForm((current) => ({
+      ...current,
+      venue: value === "Others" ? "" : value,
+    }));
+  };
 
   // Choosing a Program / Service seeds the meeting with that plan project's
   // details. Both fields stay editable afterwards.
@@ -711,14 +736,33 @@ export default function MeetingManager() {
           </label>
           <label className="text-xs font-bold text-slate-700">
             Venue *
-            <input
+            <select
               required
               name="venue"
-              value={form.venue}
-              onChange={updateField}
+              value={venueSelection}
+              onChange={(event) => handleVenueSelect(event.target.value)}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="AVR, Gymnasium"
-            />
+            >
+              <option value="" disabled>
+                Select venue
+              </option>
+              {MEETING_VENUES.map((venue) => (
+                <option key={venue} value={venue}>
+                  {venue}
+                </option>
+              ))}
+              <option value="Others">Others</option>
+            </select>
+            {venueSelection === "Others" && (
+              <input
+                required
+                name="venue"
+                value={form.venue}
+                onChange={updateField}
+                className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
+                placeholder="Enter the meeting venue"
+              />
+            )}
           </label>
           <label className="text-xs font-bold text-slate-700">
             Targeted audience *

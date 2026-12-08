@@ -54,6 +54,14 @@ router.get(
 // 4b. Serve a single member avatar image (lazy-loaded by the roster UI)
 router.get("/:id/avatar", protect, memberController.getMemberAvatar);
 
+// Organization attendance summary for the dashboard metric cards.
+router.get(
+  "/stats",
+  protect,
+  authorize("secretary", "org_admin", "adviser"),
+  memberController.getAttendanceStats,
+);
+
 // 5. Fetch members by specific organization ID
 router.get("/:orgId", protect, memberController.getMembersByOrg);
 

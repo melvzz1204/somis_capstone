@@ -7,6 +7,13 @@ const Member = require("../models/MemberOrganization.js");
 const User = require("../models/User");
 const StudentProfile = require("../models/studentProfile");
 const Organization = require("../models/OrganizationModels");
+const Event = require("../models/Event");
+const EventAttendance = require("../models/EventAttendance");
+const Meeting = require("../models/Meeting");
+const {
+  getCurrentAcademicPeriod,
+  getAcademicPeriodDateRange,
+} = require("../util/academicPeriod");
 const bcrypt = require("bcryptjs");
 const { processAvatar } = require("../util/avatar");
 const { buildStudentProfilePayload } = require("../util/academicInfoLock");
@@ -1832,8 +1839,89 @@ exports.setupAccount = async (req, res) => {  try {
 };
 
 // ==========================================
-// STUDENT MEMBERSHIP VERIFICATION (ADVISER)
+// ORGANIZATION ATTENDANCE STATS (DASHBOARD)
 // ==========================================
+exports.getAttendanceStats = async (req, res) => {
+  try {
+    const organizationId = req.user?.organization;
+    if (!organizationId) {
+      return res
+        .status(400)
+        .json({ message: "Organization context is required." });
+    }
+
+    const period = await getCurrentAcademicPeriod();
+    const range = getAcademicPeriodDateRange(period);
+    const eventQuery = {
+      org: organizationId,
+      status: { $ne: "Cancelled" },
+    };
+    const meetingQuery = { organization: organizationId };
+    if (range) {
+      eventQuery.startDateTime = { $gte: range.start, $lt: range.end };
+      meetingQuery.startDateTime = { $gte: range.start, $lt: range.end };
+    }
+
+    const [events, meetings] = await Promise.all([
+      Event.find(eventQuery).select("expectedAttendees").lean(),
+      Meeting.find(meetingQuery).select("attendance joins").lean(),
+    ]);
+
+    const presentRows = events.length
+      ? await EventAttendance.aggregate([
+          {
+            $match: {
+              event: { $in: events.map((event) => event._id) },
+              status: "Present",
+            },
+          },
+          { $group: { _id: "$event", present: { $sum: 1 } } },
+        ])
+      : [];
+    const presentByEvent = new Map(
+      presentRows.map((row) => [String(row._id), row.present || 0]),
+    );
+
+    const rates = [];
+    events.forEach((event) => {
+      const expected = Number(event.expectedAttendees || 0);
+      if (expected <= 0) return;
+      const present = presentByEvent.get(String(event._id)) || 0;
+      rates.push(Math.min(100, (present / expected) * 100));
+    });
+    meetings.forEach((meeting) => {
+      const attended = Array.isArray(meeting.attendance)
+        ? meeting.attendance
+        : [];
+      const joined = Array.isArray(meeting.joins) ? meeting.joins : [];
+      const invited = Math.max(attended.length, joined.length);
+      if (invited <= 0) return;
+      const present = attended.filter((entry) => entry.present).length;
+      rates.push(Math.min(100, (present / invited) * 100));
+    });
+
+    const hasAttendanceData = rates.length > 0;
+    const attendanceRate = hasAttendanceData
+      ? Math.round(rates.reduce((sum, rate) => sum + rate, 0) / rates.length)
+      : 0;
+
+    return res.json({
+      success: true,
+      data: {
+        attendanceRate,
+        hasAttendanceData,
+        events: events.length,
+        meetings: meetings.length,
+      },
+    });
+  } catch (error) {
+    console.error("Error computing attendance stats:", error);
+    return res
+      .status(500)
+      .json({ message: "Could not compute attendance statistics." });
+  }
+};
+
 const VERIFICATION_STATUSES = ["Pending", "Rejected", "Verified"];
 
 exports.listStudentVerifications = async (req, res) => {

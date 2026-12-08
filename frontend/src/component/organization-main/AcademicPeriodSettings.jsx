@@ -4,10 +4,11 @@ import API from "../../api/axios";
 import {
   ACADEMIC_PERIOD_SEMESTERS,
   formatAcademicPeriod,
-  getAcademicYearOptions,
+  getAutomaticAcademicPeriod,
   getEffectiveAcademicPeriod,
 } from "../../util/academicPeriod";
 import { useToast } from "../../util/toastContext";
+import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 
 export default function AcademicPeriodSettings({
   organization,
@@ -26,15 +27,31 @@ export default function AcademicPeriodSettings({
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const academicYears = useMemo(
-    () => getAcademicYearOptions(form.academicYear || period.academicYear, 3),
-    [form.academicYear, period.academicYear],
+  const automaticPeriod = useMemo(
+    () => getAutomaticAcademicPeriod(new Date()),
+    [],
   );
+  const academicYears = useMemo(() => {
+    // Start at the system baseline and follow the calendar. The next academic
+    // year is included early so OVPSAS can prepare it before it starts.
+    const baselineStart = 2026;
+    const currentStart =
+      Number(String(automaticPeriod.academicYear || "").slice(0, 4)) ||
+      baselineStart;
+    const end = Math.max(currentStart + 1, baselineStart);
+    const years = [];
+    for (let start = baselineStart; start <= end; start += 1) {
+      years.push(`${start}-${start + 1}`);
+    }
+    if (form.academicYear) years.push(form.academicYear);
+    if (period.academicYear) years.push(period.academicYear);
+    return [...new Set(years)]
+      .filter((year) => Number(String(year).slice(0, 4)) >= baselineStart)
+      .sort((left, right) => left.localeCompare(right));
+  }, [automaticPeriod, form.academicYear, period.academicYear]);
 
   useEffect(() => {
-    let active = true;
-
-    API.get("/organizations/academic-period")
+    let active = true;    API.get("/organizations/academic-period")
       .then((response) => {
         if (!active) return;
         const nextPeriod = response?.data || response;
@@ -57,6 +74,22 @@ export default function AcademicPeriodSettings({
       active = false;
     };
   }, []);
+
+  // OVPSAS saves the global period; keep the card in sync without a reload.
+  useRealtimeRefresh(["organizations"], () => {
+    API.get("/organizations/academic-period")
+      .then((response) => {
+        const next = response?.data || response;
+        if (!next?.academicYear) return;
+        setPeriod(next);
+        setForm({
+          mode: next.mode || "automatic",
+          academicYear: next.academicYear,
+          semester: next.semester,
+        });
+      })
+      .catch(() => {});
+  });
 
   const savePeriod = async (nextForm) => {
     if (readOnly || isLoading || isSaving) return;
@@ -184,6 +217,11 @@ export default function AcademicPeriodSettings({
                   {academicYears.map((year) => (
                     <option key={year} value={year}>
                       AY {year}
+                      {year === period.academicYear
+                        ? " (Active)"
+                        : year === automaticPeriod.academicYear
+                          ? " (Calendar)"
+                          : ""}
                     </option>
                   ))}
                 </select>

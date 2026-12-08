@@ -8,6 +8,7 @@ const Member = require("../models/MemberOrganization");
 const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
+  SEMESTERS,
 } = require("../util/academicPeriod");
 const { getMemberOrganizationIds } = require("../util/memberOrganizations");
 const {
@@ -1381,7 +1382,12 @@ const listPaymentAudit = async (req, res) => {
   }
 
   try {
-    const period = await getCurrentAcademicPeriod();
+    const requestedYear = String(req.query.academicYear || "").trim();
+    const requestedSemester = String(req.query.semester || "").trim();
+    const period =
+      requestedYear && SEMESTERS.includes(requestedSemester)
+        ? { academicYear: requestedYear, semester: requestedSemester }
+        : await getCurrentAcademicPeriod();
     const periodFees = await Fee.find({
       org: req.user.organization,
       ...getAcademicPeriodFilter(period),

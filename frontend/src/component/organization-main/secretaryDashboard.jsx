@@ -16,10 +16,8 @@ import AttendanceFinesManager from "./attendanceFinesManager";
 import MeetingList from "./meetingList";
 import LogoutButton from "../logoutButton";
 import NavCountBadge from "../navCountBadge";
-import {
-  formatAcademicPeriod,
-  getEffectiveAcademicPeriod,
-} from "../../util/academicPeriod";
+import { formatAcademicPeriod } from "../../util/academicPeriod";
+import { useActiveAcademicPeriod } from "../../util/useActiveAcademicPeriod";
 import { useUnreadMeetings } from "../../util/useUnreadMeetings";
 import { useNotificationBadges } from "../../util/useNotificationBadges";
 
@@ -167,7 +165,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
   const orgName = currentOrg?.name || "Student Organization";
   const userEmail = currentUser?.email || "No email provided";
 
-  const activePeriod = getEffectiveAcademicPeriod(currentOrg);
+  const activePeriod = useActiveAcademicPeriod(currentOrg);
 
   // Navigation State
   const [activeTab, setActiveTab] = useState("overview");
@@ -201,6 +199,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
   const [stats, setStats] = useState({
     totalMembers: 0,
     attendanceRate: 0,
+    hasAttendanceData: false,
   });
 
   // Reusable refresh so the secretary sees a rejection (and its comment button)
@@ -230,13 +229,16 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
         return role !== "faculty adviser" && role !== "department dean";
       });
       const totalMembers = activeMembersData.length;
+      const attendanceResponse = await API.get("/orgmembers/stats").catch(
+        () => null,
+      );
+      const attendanceData =
+        attendanceResponse?.data || attendanceResponse || {};
       setStats((previous) => ({
         ...previous,
         totalMembers,
-        attendanceRate:
-          totalMembers > 0
-            ? Math.min(100, Math.round(80 + (totalMembers % 20)))
-            : 0,
+        attendanceRate: Number(attendanceData.attendanceRate || 0),
+        hasAttendanceData: Boolean(attendanceData.hasAttendanceData),
       }));
     } catch {
       // A background refresh must not interrupt the current view.
@@ -244,7 +246,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
   }, [orgId]);
 
   useRealtimeRefresh(
-    ["resolutions", "orgmembers", "fees"],
+    ["resolutions", "orgmembers", "fees", "events", "meetings"],
     () => {
       refreshResolutions();
       refreshMembers();
@@ -303,13 +305,17 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
         });
         const totalMembers = activeMembersData.length;
         if (!isActive) return;
+        const attendanceResponse = await API.get("/orgmembers/stats").catch(
+          () => null,
+        );
+        const attendanceData =
+          attendanceResponse?.data || attendanceResponse || {};
+        if (!isActive) return;
         setStats((previous) => ({
           ...previous,
           totalMembers,
-          attendanceRate:
-            totalMembers > 0
-              ? Math.min(100, Math.round(80 + (totalMembers % 20)))
-              : 0,
+          attendanceRate: Number(attendanceData.attendanceRate || 0),
+          hasAttendanceData: Boolean(attendanceData.hasAttendanceData),
         }));
       } catch (err) {
         console.error("Failed to fetch organization stats:", err);
@@ -727,7 +733,9 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 </p>
                 <div className="flex items-baseline justify-between">
                   <h2 className="text-2xl font-extrabold text-[#4A0E17]">
-                    {stats.attendanceRate}%
+                    {stats.hasAttendanceData
+                      ? `${stats.attendanceRate}%`
+                      : "N/A"}
                   </h2>
                   <span className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
                     Avg. Turnout

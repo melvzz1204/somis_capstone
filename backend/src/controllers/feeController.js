@@ -9,6 +9,7 @@ const Resolution = require("../models/Resolution");
 const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
+  SEMESTERS,
 } = require("../util/academicPeriod");
 const {
   getMemberOrganizationIds,
@@ -668,13 +669,21 @@ const getFees = async (req, res) => {
     await archiveExpiredFees(orgId);
     const query = { org: { $in: scopedOrganizationIds } };
     const activePeriod = await getCurrentAcademicPeriod();
+    const requestedYear = String(req.query.academicYear || "").trim();
+    const requestedSemester = String(req.query.semester || "").trim();
+    const requestedPeriod =
+      requestedYear && SEMESTERS.includes(requestedSemester)
+        ? { academicYear: requestedYear, semester: requestedSemester }
+        : null;
     const includeAllPeriods = canBypassAcademicPeriod({
       role: req.user.role,
       isMemberView,
       allPeriods: req.query.allPeriods,
     });
 
-    if (
+    if (requestedPeriod) {
+      Object.assign(query, getAcademicPeriodFilter(requestedPeriod));
+    } else if (
       !includeAllPeriods &&
       (isMemberView || ALL_PERIOD_ROLES.includes(req.user.role))
     ) {
@@ -790,10 +799,15 @@ const getClearanceFees = async (req, res) => {
     // Clearance is annual, so every collection in the academic year counts,
     // not only the current semester.
     const currentPeriod = await getCurrentAcademicPeriod();
+    const requestedYear = String(req.query.academicYear || "").trim();
+    const clearanceYear =
+      requestedYear && Number(requestedYear.slice(0, 4)) >= 2026
+        ? requestedYear
+        : currentPeriod.academicYear;
     const fees = await Fee.find({
       org: { $in: scopedOrganizationIds },
       approvalStatus: { $in: ["approved", null] },
-      academicYear: currentPeriod.academicYear,
+      academicYear: clearanceYear,
     })
       .select(
         "title category amount academicYear semester status targetYearLevel targetMembers requiresClearance",

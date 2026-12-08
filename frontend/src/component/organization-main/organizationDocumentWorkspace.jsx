@@ -22,6 +22,8 @@ import OrganizationPlanModal from "./organizationPlanModal";
 import OrganizationPlanDetails from "./organizationPlanDetails";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
 import AccomplishmentReportModal from "./accomplishmentReportModal";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
 
 const apiOrigin = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api/v1"
@@ -143,6 +145,19 @@ export default function OrganizationDocumentWorkspace({
   const config = reviewConfig[reviewRole] || null;
   const displayDocumentType = documentTypeLabels[documentType] || documentType;
   const canManageSubmissions = canSubmit ?? !isReviewer;
+  const [selectedPeriod, setSelectedPeriod] = useState(() => {
+    const [year, semester] = academicPeriodKey.split(":");
+    return { academicYear: year || "", semester: semester || "" };
+  });
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const isArchivedPeriod = Boolean(
+    catalogActivePeriod?.academicYear &&
+      (selectedPeriod.academicYear !== catalogActivePeriod.academicYear ||
+        selectedPeriod.semester !== catalogActivePeriod.semester),
+  );
+  const canManageActiveSubmissions =
+    canManageSubmissions && !isArchivedPeriod;
   const isPlan = documentType === "Activity Plan";
   const hasActivePlan =
     isPlan && documents.some((item) => item.status !== "Rejected");
@@ -155,7 +170,8 @@ export default function OrganizationDocumentWorkspace({
       const response = await API.get("/organization-documents", {
         params: {
           documentType,
-          academicPeriodKey,
+          academicYear: selectedPeriod.academicYear,
+          semester: selectedPeriod.semester,
           ...(collegeFilter === "All" ? {} : { college: collegeFilter }),
         },
       });
@@ -169,10 +185,11 @@ export default function OrganizationDocumentWorkspace({
       setIsLoading(false);
     }
   }, [
-    academicPeriodKey,
     collegeFilter,
     displayDocumentType,
     documentType,
+    selectedPeriod.academicYear,
+    selectedPeriod.semester,
   ]);
 
   const refreshDocuments = useCallback(async () => {
@@ -180,7 +197,8 @@ export default function OrganizationDocumentWorkspace({
       const response = await API.get("/organization-documents", {
         params: {
           documentType,
-          academicPeriodKey,
+          academicYear: selectedPeriod.academicYear,
+          semester: selectedPeriod.semester,
           ...(collegeFilter === "All" ? {} : { college: collegeFilter }),
         },
       });
@@ -188,7 +206,12 @@ export default function OrganizationDocumentWorkspace({
     } catch {
       // A background refresh must not interrupt the current view.
     }
-  }, [academicPeriodKey, collegeFilter, documentType]);
+  }, [
+    collegeFilter,
+    documentType,
+    selectedPeriod.academicYear,
+    selectedPeriod.semester,
+  ]);
 
   useRealtimeRefresh(["organization-documents"], refreshDocuments);
 
@@ -418,7 +441,13 @@ export default function OrganizationDocumentWorkspace({
                 : "Submit one accomplishment report per semester."}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-end gap-2 self-start sm:self-auto">
+          <PeriodSelector
+            periods={academicPeriods}
+            value={selectedPeriod}
+            onChange={setSelectedPeriod}
+            className="min-w-[280px]"
+          />
           {isOvpsasView && (
             <select
               value={collegeFilter}
@@ -442,27 +471,29 @@ export default function OrganizationDocumentWorkspace({
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             Refresh
           </button>
-          {documentType === "Annual Report" && canManageSubmissions && (
+          {documentType === "Annual Report" && canManageActiveSubmissions && (
             <button
               type="button"
               onClick={() => setReportModal({ mode: "create", document: null })}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               Generate report
             </button>
           )}
-          {isPlan && canManageSubmissions && !hasActivePlan && (
+          {isPlan && canManageActiveSubmissions && !hasActivePlan && (
             <button
               type="button"
               onClick={openCreateModal}
-              className="rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
+              className="rounded-lg border border-transparent bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
             >
               + New Organization Plan
             </button>
           )}
         </div>
       </div>
+
+      <ArchivedPeriodNote visible={isArchivedPeriod} />
 
       <div
         className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-1"
@@ -533,7 +564,7 @@ export default function OrganizationDocumentWorkspace({
               Clear search
             </button>
           ) : (
-            canManageSubmissions &&
+            canManageActiveSubmissions &&
             activeStatusFilter === "All" && (
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                 {documentType === "Annual Report" && (
@@ -542,7 +573,7 @@ export default function OrganizationDocumentWorkspace({
                     onClick={() =>
                       setReportModal({ mode: "create", document: null })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-transparent bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
                   >
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     Generate accomplishment report
@@ -569,7 +600,7 @@ export default function OrganizationDocumentWorkspace({
               const isActionable =
                 isReviewer && item.status === config.expectedStatus;
               const canManage =
-                canManageSubmissions &&
+                canManageActiveSubmissions &&
                 ["Pending President Review", "Pending Adviser Review", "Rejected"].includes(
                   item.status,
                 );

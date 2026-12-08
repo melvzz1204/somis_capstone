@@ -3,6 +3,9 @@ import { ChevronDown } from "lucide-react";
 import API from "../../api/axios";
 import { formatCollectionReason } from "../../util/collectionReasons";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
+import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { getAcademicPeriodDateRange } from "../../util/academicPeriod";
+import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
 import FundSourceBreakdown from "./fundSourceBreakdown";
@@ -142,8 +145,28 @@ export default function ResolutionList({
     [resolutions],
   );
 
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const [selectedPeriod, setSelectedPeriod] = useState(null);
+  const effectivePeriod = selectedPeriod || catalogActivePeriod;
+  const isArchivedPeriod = Boolean(
+    catalogActivePeriod?.academicYear &&
+      effectivePeriod?.academicYear &&
+      (effectivePeriod.academicYear !== catalogActivePeriod.academicYear ||
+        effectivePeriod.semester !== catalogActivePeriod.semester),
+  );
+  const periodRange = getAcademicPeriodDateRange(effectivePeriod);
+
   const visibleResolutions = useMemo(() => {
     let filtered = resolutions;
+    if (periodRange) {
+      filtered = filtered.filter((item) => {
+        const time = new Date(item.createdAt).getTime();
+        return (
+          time >= periodRange.start.getTime() && time < periodRange.end.getTime()
+        );
+      });
+    }
     if (view === "Submitted") {
       filtered = filtered.filter((item) =>
         [
@@ -179,7 +202,7 @@ export default function ResolutionList({
         .toLowerCase();
       return haystack.includes(query);
     });
-  }, [view, resolutions, searchQuery]);
+  }, [view, resolutions, searchQuery, periodRange]);
 
   if (isLoading) {
     return (
@@ -191,6 +214,17 @@ export default function ResolutionList({
 
   return (
     <div className="space-y-4">
+      {academicPeriods.length > 0 && (
+        <div className="flex flex-wrap items-end gap-2">
+          <PeriodSelector
+            periods={academicPeriods}
+            value={effectivePeriod || { academicYear: "", semester: "" }}
+            onChange={setSelectedPeriod}
+            className="w-full sm:w-80"
+          />
+          <ArchivedPeriodNote visible={isArchivedPeriod} />
+        </div>
+      )}
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
           <svg

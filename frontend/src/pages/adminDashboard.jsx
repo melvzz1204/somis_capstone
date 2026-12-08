@@ -38,6 +38,25 @@ const BuildingIcon = ({ className = "w-5 h-5" }) => (
   </svg>
 );
 
+const ChevronDownIcon = ({ className = "w-4 h-4", expanded = false }) => (
+  <svg
+    className={`${className} transition-transform duration-200 ${
+      expanded ? "rotate-180" : ""
+    }`}
+    fill="none"
+    stroke="currentColor"
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+  >
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2"
+      d="M19 9l-7 7-7-7"
+    />
+  </svg>
+);
+
 const OverviewIcon = ({ className = "w-5 h-5" }) => (
   <svg
     className={className}
@@ -154,6 +173,9 @@ export default function AdminDashboard() {
   const [organizations, setOrganizations] = useState([]);
   const [colleges, setColleges] = useState([]);
   const [editingOrg, setEditingOrg] = useState(null);
+  const [expandedOrganizationIds, setExpandedOrganizationIds] = useState(
+    () => new Set(),
+  );
   const [academicPeriod, setAcademicPeriod] = useState(() =>
     getEffectiveAcademicPeriod(null),
   );
@@ -497,7 +519,39 @@ export default function AdminDashboard() {
     return String(left.name || "").localeCompare(String(right.name || ""));
   });
 
-  const renderOrganizationCard = (org) => {
+  const organizationIdOf = (org) => String(org?._id || org?.id || "");
+
+  const toggleOrganizationExpansion = (orgId) => {
+    setExpandedOrganizationIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(orgId)) next.delete(orgId);
+      else next.add(orgId);
+      return next;
+    });
+  };
+
+  const childrenByParentId = new Map();
+  sortedOrganizations.forEach((org) => {
+    const parentId = org.parentOrganization?._id || org.parentOrganization;
+    if (!parentId) return;
+    const key = String(parentId);
+    if (!childrenByParentId.has(key)) childrenByParentId.set(key, []);
+    childrenByParentId.get(key).push(org);
+  });
+
+  const organizationIds = new Set(organizations.map(organizationIdOf));
+  const topLevelOrganizations = sortedOrganizations.filter((org) => {
+    const parentId = org.parentOrganization?._id || org.parentOrganization;
+    return !parentId || !organizationIds.has(String(parentId));
+  });
+
+  const renderOrganizationCard = (org, options = {}) => {
+    const {
+      childCount = 0,
+      expanded = false,
+      onToggle = null,
+      nested = false,
+    } = options;
     const isChild = Boolean(org.parentOrganization);
     const isClass = org.organizationType === "class";
     const typeLabel = isClass
@@ -505,12 +559,15 @@ export default function AdminDashboard() {
       : isChild
         ? "SUBORGANIZATION"
         : "PARENT";
-    const childLabel = isClass ? "Class" : "Suborganization";
 
     return (
       <article
         key={org._id || org.id}
-        className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition-all hover:border-[#D4AF37]/50 hover:shadow-md"
+        className={`flex flex-col justify-between gap-4 rounded-2xl border p-5 transition-all hover:border-[#D4AF37]/50 ${
+          nested
+            ? "border-slate-200/70 bg-slate-50/60 shadow-none"
+            : "border-slate-200/80 bg-white shadow-xs hover:shadow-md"
+        }`}
       >
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -529,21 +586,22 @@ export default function AdminDashboard() {
           </div>
           <p className="text-xs leading-relaxed text-slate-500">
             {org.college || "Unassigned College"}
-            {isChild && (
-              <>
-                <span className="mx-1">•</span>
-                {childLabel} of{" "}
-                <span className="font-medium text-slate-700">
-                  {org.parentOrganization?.name || "its parent organization"}
-                </span>
-              </>
-            )}
-            <span className="mx-1">•</span>
-            President:{" "}
-            <span className="font-medium text-slate-700">
-              {org.president || "N/A"}
-            </span>
           </p>
+          {childCount > 0 && (
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-expanded={expanded}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#4A0E17]/20 bg-[#4A0E17]/5 px-2.5 py-1 text-[10px] font-extrabold text-[#4A0E17] transition-colors hover:bg-[#4A0E17]/10 cursor-pointer"
+            >
+              <ChevronDownIcon
+                expanded={expanded}
+                className="h-3.5 w-3.5"
+              />
+              {expanded ? "Hide" : "Show"} {childCount}{" "}
+              {childCount === 1 ? "suborganization" : "suborganizations"}
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
@@ -588,6 +646,32 @@ export default function AdminDashboard() {
           </div>
         </div>
       </article>
+    );
+  };
+
+  const renderOrganizationNode = (org, depth = 0, ancestors = new Set()) => {
+    const orgId = organizationIdOf(org);
+    if (ancestors.has(orgId)) return null;
+    const nextAncestors = new Set(ancestors);
+    nextAncestors.add(orgId);
+    const children = childrenByParentId.get(orgId) || [];
+    const expanded = expandedOrganizationIds.has(orgId);
+    return (
+      <div key={orgId} className="space-y-3">
+        {renderOrganizationCard(org, {
+          childCount: children.length,
+          expanded,
+          onToggle: () => toggleOrganizationExpansion(orgId),
+          nested: depth > 0,
+        })}
+        {expanded && children.length > 0 && (
+          <div className="ml-3 space-y-3 border-l-2 border-[#D4AF37]/50 pl-3">
+            {children.map((child) =>
+              renderOrganizationNode(child, depth + 1, nextAncestors),
+            )}
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -1043,7 +1127,8 @@ export default function AdminDashboard() {
                       Organization Directory
                     </h2>
                     <p className="mt-0.5 text-[11px] text-slate-500">
-                      One card per recognized organization.
+                      Parent organizations with their suborganizations and
+                      classes nested below.
                     </p>
                   </div>
                   <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[10px] font-bold text-slate-500">
@@ -1053,9 +1138,9 @@ export default function AdminDashboard() {
                 </div>
 
                 {sortedOrganizations.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                    {sortedOrganizations.map((org) =>
-                      renderOrganizationCard(org),
+                  <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+                    {topLevelOrganizations.map((org) =>
+                      renderOrganizationNode(org),
                     )}
                   </div>
                 ) : (

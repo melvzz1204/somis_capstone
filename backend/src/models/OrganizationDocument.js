@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const DOCUMENT_TYPES = ["Annual Report", "Activity Plan"];
 const SEMESTERS = ["1st Semester", "2nd Semester", "Summer"];
 const DOCUMENT_STATUSES = [
+  "Draft",
   "Pending President Review",
   "Pending Adviser Review",
   "Pending Dean Review",

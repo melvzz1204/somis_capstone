@@ -3,6 +3,8 @@ import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActiveAcademicPeriod } from "../../util/useActiveAcademicPeriod";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import { capitalizeTitle } from "../../util/textFormat";
 import { formatPeso } from "../../util/formatCurrency";
@@ -20,7 +22,8 @@ import TreasurerPaymentAudit from "./TreasurerPaymentAudit";
 import TreasurerReports from "./treasurerReports";
 import {
   formatAcademicPeriod,
-  getEffectiveAcademicPeriod,
+  getPeriodState,
+  isPeriodReadOnly,
 } from "../../util/academicPeriod";
 import CashPaymentModal from "./CashPaymentModal";
 import { ActivityPlanIcon } from "./organizationDocumentIcons";
@@ -588,9 +591,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   const userEmail = currentUser?.email || "No email provided";
   const orgName = currentOrg?.name || "Student Organization";
 
-  const [activePeriod, setActivePeriod] = useState(() =>
-    getEffectiveAcademicPeriod(currentOrg),
-  );
+  const activePeriod = useActiveAcademicPeriod(currentOrg);
 
   // Navigation State
   const [activeTab, setActiveTab] = useState("overview");
@@ -642,12 +643,28 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     semester: activePeriod.semester,
   }));
   const [ledgerTransactions, setLedgerTransactions] = useState(null);
-  const { periods: academicPeriods } = useAcademicPeriods();
-  const isLedgerArchived = Boolean(
-    ledgerPeriod?.academicYear &&
-      (ledgerPeriod.academicYear !== activePeriod.academicYear ||
-        ledgerPeriod.semester !== activePeriod.semester),
+  const { periods: academicPeriods, active: catalogActivePeriod } =
+    useAcademicPeriods();
+  const ledgerPeriodReference = catalogActivePeriod || activePeriod;
+  const ledgerPeriodState = getPeriodState(
+    ledgerPeriod,
+    ledgerPeriodReference,
   );
+  const isLedgerReadOnly = isPeriodReadOnly(
+    ledgerPeriod,
+    ledgerPeriodReference,
+  );
+  useActivePeriodSync(activePeriod, (period) => {
+    setLedgerPeriod((current) =>
+      current.academicYear === period.academicYear &&
+      current.semester === period.semester
+        ? current
+        : {
+            academicYear: period.academicYear,
+            semester: period.semester,
+          },
+    );
+  });
   const ledgerSourceTransactions = ledgerTransactions ?? transactions;
   const [borrowings, setBorrowings] = useState([]);
   const [feeDrives, setFeeDrives] = useState([]);
@@ -673,22 +690,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
   const [transactionForm, setTransactionForm] = useState(
     createEmptyExpenseForm,
   );
-
-  // Load the server-resolved academic period first so the portal does not use
-  // stale organization props after OVPSAS changes the global period.
-  useEffect(() => {
-    let isActive = true;
-    API.get("/organizations/academic-period")
-      .then((response) => {
-        if (isActive) setActivePeriod(response);
-      })
-      .catch((error) =>
-        console.error("Failed to load academic period:", error),
-      );
-    return () => {
-      isActive = false;
-    };
-  }, [orgId]);
 
   // Fetch all treasury data on mount or organization/period switch.
   useEffect(() => {
@@ -986,15 +987,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     },
     { organizationId: orgId },
   );
-
-  // OVPSAS controls the global academic period; refetch it when it changes.
-  useRealtimeRefresh(["organizations"], () => {
-    API.get("/organizations/academic-period")
-      .then((response) => {
-        if (response?.academicYear) setActivePeriod(response);
-      })
-      .catch(() => {});
-  });
 
   // Dynamic Calculations
   const totalCollected = feeDrives.reduce(
@@ -1910,7 +1902,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                     />
                     <button
                       onClick={openRecordExpenseModal}
-                      disabled={isLedgerArchived}
+                      disabled={isLedgerReadOnly}
                       className="px-4 py-2.5 border border-transparent bg-[#4A0E17] hover:bg-[#601520] text-white font-bold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <PlusIcon className="w-4 h-4 text-white" />
@@ -1920,7 +1912,10 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                 )}
               </div>
 
-              <ArchivedPeriodNote visible={isLedgerArchived} />
+              <ArchivedPeriodNote
+                visible={isLedgerReadOnly}
+                state={ledgerPeriodState}
+              />
 
               <div className="flex flex-wrap items-center gap-2">
                 <div
@@ -2188,7 +2183,8 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                                 <button
                                   type="button"
                                   onClick={() => openEditExpenseModal(tx)}
-                                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-50"
+                                  disabled={isLedgerReadOnly}
+                                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   Edit
                                 </button>

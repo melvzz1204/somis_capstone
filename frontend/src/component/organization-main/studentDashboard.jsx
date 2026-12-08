@@ -26,7 +26,12 @@ import {
   normalizeSection,
 } from "../../util/academicSection";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
+import {
+  getPeriodState,
+  isPeriodReadOnly,
+} from "../../util/academicPeriod";
 import {
   formatCountdown,
   getEventLifecycle,
@@ -993,11 +998,25 @@ export default function StudentDashboard({ user: propsUser }) {
     getEffectiveAcademicPeriod(null),
   );
   const { periods: academicPeriods } = useAcademicPeriods();
-  const isHistoryArchived = Boolean(
-    activeAcademicPeriod?.academicYear &&
-      (historyPeriod.academicYear !== activeAcademicPeriod.academicYear ||
-        historyPeriod.semester !== activeAcademicPeriod.semester),
+  const historyPeriodState = getPeriodState(
+    historyPeriod,
+    activeAcademicPeriod,
   );
+  const isHistoryReadOnly = isPeriodReadOnly(
+    historyPeriod,
+    activeAcademicPeriod,
+  );
+  useActivePeriodSync(activeAcademicPeriod, (period) => {
+    setHistoryPeriod((current) =>
+      current.academicYear === period.academicYear &&
+      current.semester === period.semester
+        ? current
+        : {
+            academicYear: period.academicYear,
+            semester: period.semester || "",
+          },
+    );
+  });
 
   const loadHistoryPeriod = async (period) => {
     setHistoryPeriod(period);
@@ -2572,7 +2591,10 @@ export default function StudentDashboard({ user: propsUser }) {
                   your membership.
                 </p>
                 <div className="mt-3">
-                  <ArchivedPeriodNote visible={isHistoryArchived} />
+                  <ArchivedPeriodNote
+                    visible={isHistoryReadOnly}
+                    state={historyPeriodState}
+                  />
                 </div>
                 <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -3103,7 +3125,10 @@ export default function StudentDashboard({ user: propsUser }) {
                   onChange={loadHistoryPeriod}
                   className="w-full sm:w-80"
                 />
-                <ArchivedPeriodNote visible={isHistoryArchived} />
+                <ArchivedPeriodNote
+                  visible={isHistoryReadOnly}
+                  state={historyPeriodState}
+                />
               </div>
               <DigitalClearance
                 organization={organization}

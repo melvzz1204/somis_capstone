@@ -4,10 +4,13 @@ import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
+import { useActivePeriodSync } from "../../util/useActivePeriodSync";
 import { formatPeso } from "../../util/formatCurrency";
 import {
   ACADEMIC_PERIOD_SEMESTERS,
   ACADEMIC_SEMESTER_RANK,
+  getPeriodState,
+  isPeriodReadOnly,
 } from "../../util/academicPeriod";
 import {
   getPaymentAllocationAmount,
@@ -333,6 +336,13 @@ export default function TreasurerReports({
   const { periods: academicPeriods, active: catalogActivePeriod } =
     useAcademicPeriods();
 
+  useActivePeriodSync(activePeriod, (period) => {
+    setAcademicYear(period.academicYear);
+    setSemester(period.semester || "");
+    setMasterCollectionId("all");
+    setLiquidationCollectionId("all");
+  });
+
   const loadReportData = useCallback(async () => {
     const activeYearValue = activePeriod?.academicYear || "";
     const activeSemesterValue = activePeriod?.semester || "";
@@ -426,10 +436,26 @@ export default function TreasurerReports({
         activeSemesterRank &&
         (ACADEMIC_SEMESTER_RANK[term] || 0) > activeSemesterRank,
     );
-  const viewingArchivedPeriod =
-    Boolean(activeYearForLabels) &&
-    (academicYear !== activeYearForLabels ||
-      (activeSemesterForLabels && semester !== activeSemesterForLabels));
+  const isSemesterClosed = (term) =>
+    Boolean(
+      academicYear === activeYearForLabels &&
+        activeSemesterRank &&
+        (ACADEMIC_SEMESTER_RANK[term] || 0) < activeSemesterRank,
+    );
+  const selectedPeriodState = getPeriodState(
+    { academicYear, semester },
+    {
+      academicYear: activeYearForLabels,
+      semester: activeSemesterForLabels,
+    },
+  );
+  const viewingReadOnlyPeriod = isPeriodReadOnly(
+    { academicYear, semester },
+    {
+      academicYear: activeYearForLabels,
+      semester: activeSemesterForLabels,
+    },
+  );
   const periodSupported = Boolean(academicYear) && Boolean(semester);
 
   const reportTitle =
@@ -1507,7 +1533,11 @@ export default function TreasurerReports({
                   }
                 >
                   {term}
-                  {isSemesterUpcoming(term) ? " (Upcoming)" : ""}
+                  {isSemesterUpcoming(term)
+                    ? " (Upcoming)"
+                    : isSemesterClosed(term)
+                      ? " (Closed)"
+                      : ""}
                 </option>
               ))}
             </select>
@@ -1636,11 +1666,11 @@ export default function TreasurerReports({
           )}
         </div>
 
-        {viewingArchivedPeriod && (
+        {viewingReadOnlyPeriod && (
           <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800">
-            Archived period (read-only). You are viewing records from AY{" "}
-            {academicYear} - {semester}. Switch to the current period to record
-            new transactions.
+            {selectedPeriodState === "closed"
+              ? `Closed semester (read-only). You are viewing records from AY ${academicYear} - ${semester}. Switch to the current semester to record new transactions.`
+              : `Archived academic year (read-only). You are viewing records from AY ${academicYear} - ${semester}. Switch to the current academic year to record new transactions.`}
           </p>
         )}
       </div>

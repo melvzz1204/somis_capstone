@@ -4,7 +4,11 @@ import API from "../../api/axios";
 import { formatCollectionReason } from "../../util/collectionReasons";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
-import { getAcademicPeriodDateRange } from "../../util/academicPeriod";
+import {
+  getAcademicPeriodDateRange,
+  getPeriodState,
+  isPeriodReadOnly,
+} from "../../util/academicPeriod";
 import PeriodSelector, { ArchivedPeriodNote } from "./PeriodSelector";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
@@ -149,11 +153,10 @@ export default function ResolutionList({
     useAcademicPeriods();
   const [selectedPeriod, setSelectedPeriod] = useState(null);
   const effectivePeriod = selectedPeriod || catalogActivePeriod;
-  const isArchivedPeriod = Boolean(
-    catalogActivePeriod?.academicYear &&
-      effectivePeriod?.academicYear &&
-      (effectivePeriod.academicYear !== catalogActivePeriod.academicYear ||
-        effectivePeriod.semester !== catalogActivePeriod.semester),
+  const periodState = getPeriodState(effectivePeriod, catalogActivePeriod);
+  const isReadOnlyPeriod = isPeriodReadOnly(
+    effectivePeriod,
+    catalogActivePeriod,
   );
   const periodRange = getAcademicPeriodDateRange(effectivePeriod);
 
@@ -222,7 +225,10 @@ export default function ResolutionList({
             onChange={setSelectedPeriod}
             className="w-full sm:w-80"
           />
-          <ArchivedPeriodNote visible={isArchivedPeriod} />
+          <ArchivedPeriodNote
+            visible={isReadOnlyPeriod}
+            state={periodState}
+          />
         </div>
       )}
       <div className="relative">
@@ -281,11 +287,15 @@ export default function ResolutionList({
           <button
             type="button"
             onClick={onCreate}
-            disabled={planRequired}
+            disabled={planRequired || isReadOnlyPeriod}
             title={
               planRequired
                 ? "Approve the Organization Plan before creating resolutions"
-                : undefined
+                : isReadOnlyPeriod
+                  ? periodState === "closed"
+                    ? "Closed semester is read-only. Switch to the current semester to create a resolution."
+                    : "Archived academic year is read-only. Switch to the current academic year to create a resolution."
+                  : undefined
             }
             className="rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -356,7 +366,9 @@ export default function ResolutionList({
         <div className="space-y-6 rounded-2xl border border-slate-200/70 bg-slate-100/70 p-4 sm:p-5">
           {visibleResolutions.map((resolution) => {
             const proposal = resolution.activityProposal || {};
-            const editable = ["Draft", "Submitted"].includes(resolution.status);
+            const editable =
+              !isReadOnlyPeriod &&
+              ["Draft", "Submitted"].includes(resolution.status);
             const isDraft = resolution.status === "Draft";
             const isRejected = resolution.status === "Rejected";
             const pendingReviewer =
@@ -481,7 +493,7 @@ export default function ResolutionList({
                         Edit
                       </button>
                     )}
-                    {isDraft && (
+                    {isDraft && !isReadOnlyPeriod && (
                       <>
                         <button
                           type="button"
@@ -516,16 +528,18 @@ export default function ResolutionList({
                             View comment
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onResubmit(resolution)}
-                          disabled={resubmittingId === resolution._id}
-                          className="rounded-lg border border-amber-600 bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
-                        >
-                          {resubmittingId === resolution._id
-                            ? "Reopening..."
-                            : "Revise & Resubmit"}
-                        </button>
+                        {!isReadOnlyPeriod && (
+                          <button
+                            type="button"
+                            onClick={() => onResubmit(resolution)}
+                            disabled={resubmittingId === resolution._id}
+                            className="rounded-lg border border-amber-600 bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            {resubmittingId === resolution._id
+                              ? "Reopening..."
+                              : "Revise & Resubmit"}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>

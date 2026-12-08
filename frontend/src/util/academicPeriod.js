@@ -20,13 +20,28 @@ export function compareAcademicPeriods(left, right) {
   );
 }
 
-// Current = the active period, Archived = earlier periods, Upcoming = later
-// periods (disabled in the dashboard selectors).
+// Current = the active period, Closed = an earlier semester in the same
+// academic year, Archived = a past academic year, Upcoming = a later semester
+// or a future academic year. Closed and Archived are read-only.
 export function getPeriodState(period, activePeriod) {
   if (!period?.academicYear || !activePeriod?.academicYear) return "unknown";
-  const comparison = compareAcademicPeriods(period, activePeriod);
-  if (comparison === 0) return "current";
-  return comparison < 0 ? "archived" : "upcoming";
+  const periodYear = Number(String(period.academicYear).slice(0, 4));
+  const activeYear = Number(String(activePeriod.academicYear).slice(0, 4));
+  if (!Number.isInteger(periodYear) || !Number.isInteger(activeYear)) {
+    return "unknown";
+  }
+  if (periodYear < activeYear) return "archived";
+  if (periodYear > activeYear) return "upcoming";
+
+  const periodRank = ACADEMIC_SEMESTER_RANK[period.semester] || 0;
+  const activeRank = ACADEMIC_SEMESTER_RANK[activePeriod.semester] || 0;
+  if (periodRank === activeRank) return "current";
+  return periodRank < activeRank ? "closed" : "upcoming";
+}
+
+export function isPeriodReadOnly(period, activePeriod) {
+  const state = getPeriodState(period, activePeriod);
+  return state === "closed" || state === "archived";
 }
 
 export function getAutomaticAcademicPeriod(date = new Date()) {
@@ -101,6 +116,34 @@ export function getAcademicPeriodDateRange(period) {
     start: new Date(Date.UTC(startYear + 1, 5, 1)),
     end: new Date(Date.UTC(startYear + 1, 7, 1)),
   };
+}
+
+// Annual entries (no semester) should not duplicate an academic year that
+// already has semester-scoped entries. Keep the selected entry so the select
+// does not lose its value when an older catalog is still cached.
+export function getVisibleAcademicPeriods(periods = [], selected = null) {
+  const list = Array.isArray(periods) ? periods : [];
+  const yearsWithSemester = new Set(
+    list
+      .filter((period) => String(period?.semester || "").trim())
+      .map((period) => period.academicYear),
+  );
+  const seen = new Set();
+
+  return list.filter((period) => {
+    const academicYear = String(period?.academicYear || "").trim();
+    if (!academicYear) return false;
+    const semester = String(period?.semester || "").trim();
+    const key = `${academicYear}|${semester}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (semester) return true;
+    if (!yearsWithSemester.has(academicYear)) return true;
+    return (
+      String(selected?.academicYear || "").trim() === academicYear &&
+      !String(selected?.semester || "").trim()
+    );
+  });
 }
 
 export function getAcademicYearOptions(activeAcademicYear, range = 2) {

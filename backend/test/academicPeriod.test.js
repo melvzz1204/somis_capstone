@@ -6,6 +6,7 @@ const {
   getEffectiveAcademicPeriod,
   getAcademicPeriodFilter,
   getAcademicPeriodDateRange,
+  finalizeAcademicPeriodCatalog,
   isValidAcademicYear,
 } = require("../src/util/academicPeriod");
 
@@ -100,4 +101,47 @@ test("legacy transaction date ranges are isolated by academic term", () => {
       end: new Date("2030-06-01T00:00:00.000Z"),
     },
   );
+});
+
+test("annual period buckets do not duplicate a year with semesters", () => {
+  const result = finalizeAcademicPeriodCatalog([
+    {
+      academicYear: "2026-2027",
+      semester: "1st Semester",
+      counts: { fees: 1, transactions: 0, documents: 0 },
+    },
+    {
+      academicYear: "2026-2027",
+      semester: "",
+      counts: { fees: 0, transactions: 0, documents: 1 },
+    },
+    {
+      academicYear: "2025-2026",
+      semester: "",
+      counts: { fees: 0, transactions: 0, documents: 1 },
+    },
+  ]);
+
+  assert.equal(result.length, 2);
+  assert.equal(
+    result.some(
+      (period) =>
+        period.academicYear === "2026-2027" && !period.semester,
+    ),
+    false,
+  );
+  const annual = result.find(
+    (period) => period.academicYear === "2025-2026",
+  );
+  assert.equal(annual.annual, true);
+});
+
+test("period catalog removes exact duplicate period buckets", () => {
+  const result = finalizeAcademicPeriodCatalog([
+    { academicYear: "2026-2027", semester: "1st Semester" },
+    { academicYear: "2026-2027", semester: "1st Semester" },
+  ]);
+
+  assert.equal(result.length, 1);
+  assert.equal(result[0].annual, false);
 });

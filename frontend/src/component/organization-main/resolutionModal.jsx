@@ -1,12 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import API from "../../api/axios";
-import { buildFeeCategories } from "../../util/feeCategories";
+import {
+  AUDIENCE_ALL_MEMBERS,
+  buildAudienceGroups,
+  composeAudienceLabel,
+  matchAudienceMembers,
+  parseAudienceSelection,
+  programShortLabel,
+} from "../../util/audienceOptions";
+import { COLLECTION_REASONS } from "../../util/collectionReasons";
+import {
+  buildFeeCategories,
+  getProjectFeeCategory,
+} from "../../util/feeCategories";
+import { buildSourceSuggestions } from "../../util/fundSourceOptions";
 import { countUniqueMembers } from "../../util/memberRoster";
+import { compareFundingToBudget } from "../../util/budgetComparison";
 import {
   getFundSourceBasisClass,
   getFundSources,
 } from "../../util/resolutionStatus";
+import { buildResolutionTitle } from "../../util/resolutionTitle";
 import { capitalizeTitle } from "../../util/textFormat";
 import { useToast } from "../../util/toastContext";
 
@@ -28,13 +43,50 @@ const venues = [
   "Off-Campus / Virtual",
   "Others",
 ];
-const audiences = [
-  "Org Members Only",
-  "All University Students",
-  "Faculty & Staff",
-  "Open to External Public",
-];
 const acceptedExtensions = ["pdf", "docx", "xlsx", "png", "jpg", "jpeg"];
+
+// A plan project description can span several lines, so the first non-empty
+// line is used whenever the project is shown as a single title.
+const getProjectTitleLine = (project) =>
+  String(project?.title || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)[0] || "";
+
+// The proposal title carries the plan's Program / Service so the document
+// shows which part of the annual plan the activity belongs to. A title that
+// already starts with the Program / Service is left as-is.
+const buildProposalTitle = (programService, titleLine) => {
+  const program = String(programService || "").trim();
+  const title = String(titleLine || "").trim();
+  if (!program) return title;
+  if (!title) return program;
+
+  const normalizedProgram = program.toLowerCase();
+  const normalizedTitle = title.toLowerCase();
+  const alreadyIncludesProgram =
+    normalizedTitle === normalizedProgram ||
+    normalizedTitle.startsWith(`${normalizedProgram}:`) ||
+    normalizedTitle.startsWith(`${normalizedProgram} -`) ||
+    normalizedTitle.startsWith(`${normalizedProgram} `);
+  return (alreadyIncludesProgram ? title : `${program}: ${title}`).slice(
+    0,
+    150,
+  );
+};
+
+// Number of roster people inside the chosen program, year level, and section.
+// When the roster could not be loaded, an all-members audience still falls
+// back to the plain member count.
+const countAudienceMembers = (roster, selection, fallbackTotal) => {
+  const hasSelection = Boolean(
+    selection?.program || selection?.year || selection?.section,
+  );
+  if (!Array.isArray(roster) || roster.length === 0) {
+    return hasSelection ? 0 : fallbackTotal;
+  }
+  return countUniqueMembers(matchAudienceMembers(roster, selection));
+};
 
 const emptyProposal = {
   proposalTitle: "",
@@ -47,7 +99,10 @@ const emptyProposal = {
   targetVenue: "AVR",
   targetVenueOther: "",
   expectedAttendees: "",
-  targetAudience: "Org Members Only",
+  targetAudience: AUDIENCE_ALL_MEMBERS,
+  targetProgram: "",
+  targetYearLevel: "",
+  targetSection: "",
   totalBudgetAllocation: "0",
   fundSources: [],
   projectLeadPerson: "",
@@ -59,6 +114,8 @@ const emptyProposal = {
   duesCollectionCategory: "",
   duesCollectionCategoryLabel: "",
   duesCollectionAmount: "",
+  duesCollectionReason: "",
+  duesCollectionReasonOther: "",
 };
 
 // Amount inputs keep only digits and one decimal point, then group the whole
@@ -221,6 +278,19 @@ const duesPlanFieldErrors = (proposal) => {
   if (!(parseAmountInput(proposal?.duesCollectionAmount) > 0)) {
     errors.push("duesCollectionAmount");
   }
+  // A collection-only resolution has no activity, so it must say why the
+  // organization still needs to collect.
+  if (proposal?.proposalType === "collection") {
+    if (!String(proposal?.duesCollectionReason || "").trim()) {
+      errors.push("duesCollectionReason");
+    }
+    if (
+      proposal?.duesCollectionReason === "Others" &&
+      !String(proposal?.duesCollectionReasonOther || "").trim()
+    ) {
+      errors.push("duesCollectionReasonOther");
+    }
+  }
   return errors;
 };
 
@@ -254,15 +324,17 @@ export default function ResolutionModal({
 }) {
   const { showToast } = useToast();
   const isEditing = Boolean(resolution?._id);
-  const feeCategories = useMemo(
-    () => buildFeeCategories({ user: currentUser }),
-    [currentUser],
-  );
 
   const [meetingId, setMeetingId] = useState(
     resolution?.meeting?._id || resolution?.meeting || "",
   );
   const [title, setTitle] = useState(resolution?.title || "");
+  const [nextResolutionNumber, setNextResolutionNumber] = useState(
+    resolution?.resolutionNumber || "",
+  );
+  // Tracks the last auto-generated title so selecting a different meeting or
+  // project replaces it without overwriting a manually typed title.
+  const autoResolutionTitleRef = useRef("");
   // No Subject input — the subject lives in the uploaded attachment.
   // Existing subjects on older records are preserved as-is.
   const existingSubject = resolution?.subject || "";
@@ -320,6 +392,70 @@ export default function ResolutionModal({
   // "Already adopted" prefix in the basis-meeting dropdown.
   const [adoptedMeetingIds, setAdoptedMeetingIds] = useState(() => new Set());
   const [duesCollections, setDuesCollections] = useState([]);
+  const [approvedPlan, setApprovedPlan] = useState(null);
+  const [selectedPlanProjectId, setSelectedPlanProjectId] = useState(
+    resolution?.plan?.projectId ? String(resolution.plan.projectId) : "",
+  );
+
+  // Fee categories are the Program / Service entries of the approved plan.
+  const feeCategories = useMemo(
+    () => buildFeeCategories({ projects: approvedPlan?.plan?.projects || [] }),
+    [approvedPlan],
+  );
+
+  // The meeting grounds the resolution on one Program / Service. When the
+  // meeting carries a plan snapshot, the resolution inherits it and the manual
+  // plan picker is locked.
+  const selectedMeeting = useMemo(
+    () =>
+      meetings.find(
+        (meeting) => String(meeting._id) === String(meetingId),
+      ) || null,
+    [meetings, meetingId],
+  );
+  const meetingPlan = selectedMeeting?.plan || null;
+  const meetingPlanLocked = Boolean(meetingPlan?.projectId);
+  // Expected budget of the project this resolution is grounded on. It is a
+  // planning estimate, shown for reference and compared with the funding.
+  const selectedPlanProject = useMemo(() => {
+    const projectId = meetingPlanLocked
+      ? meetingPlan?.projectId
+      : selectedPlanProjectId;
+    if (!projectId) return null;
+    const match =
+      (approvedPlan?.plan?.projects || []).find(
+        (project) => String(project._id) === String(projectId),
+      ) || null;
+    if (match) return match;
+    // The meeting keeps a plan snapshot, so a revised plan still grounds the
+    // resolution on the project it was based on.
+    if (meetingPlanLocked) {
+      return {
+        _id: meetingPlan.projectId,
+        programService: meetingPlan.programService || "",
+        title: meetingPlan.projectTitle || "",
+        budgetAmount: 0,
+      };
+    }
+    return null;
+  }, [approvedPlan, meetingPlan, meetingPlanLocked, selectedPlanProjectId]);
+  const expectedProjectBudget = Number(selectedPlanProject?.budgetAmount) || 0;
+  // A linked plan project fixes the fee category. The rest of the categories
+  // stay visible but disabled so they cannot be picked by accident.
+  const lockedFeeCategory = getProjectFeeCategory(selectedPlanProject);
+  const effectiveProposal = useMemo(() => {
+    if (!lockedFeeCategory) return proposal;
+    const category = String(proposal.duesCollectionCategory || "").trim();
+    const label = String(proposal.duesCollectionCategoryLabel || "").trim();
+    if (category === lockedFeeCategory && label === lockedFeeCategory) {
+      return proposal;
+    }
+    return {
+      ...proposal,
+      duesCollectionCategory: lockedFeeCategory,
+      duesCollectionCategoryLabel: lockedFeeCategory,
+    };
+  }, [lockedFeeCategory, proposal]);
   // Index of the source row whose suggestion panel is open (-1 when closed).
   const [openSourceIndex, setOpenSourceIndex] = useState(-1);
   // Row that picked "Others" and is now typing a custom name; its suggestion
@@ -329,6 +465,12 @@ export default function ResolutionModal({
   const [rosterCount, setRosterCount] = useState(null);
   const [rosterMembers, setRosterMembers] = useState([]);
   const attendeesTouchedRef = useRef(false);
+  // Fee category that was auto-filled from the linked plan project. Tracking it
+  // lets the category follow a new project without overriding a manual choice.
+  const autoFeeCategoryRef = useRef("");
+  // Collection title that was auto-filled from the linked project. It follows
+  // a new project until the secretary types their own title.
+  const autoDuesTitleRef = useRef("");
   // Project lead fields prefill from the secretary's account but stay editable.
   const [secretaryInfo, setSecretaryInfo] = useState({
     name: currentUser?.name || "",
@@ -407,6 +549,23 @@ export default function ResolutionModal({
 
   useEffect(() => {
     let isCurrent = true;
+    API.get("/organization-documents/plan-status")
+      .then((response) => {
+        if (!isCurrent) return;
+        setApprovedPlan(
+          response?.data?.approved ? response.data.plan || null : null,
+        );
+      })
+      .catch(() => {
+        if (isCurrent) setApprovedPlan(null);
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let isCurrent = true;
     API.get("/fees/borrowing-sources")
       .then((response) => {
         if (!isCurrent) return;
@@ -454,15 +613,21 @@ export default function ResolutionModal({
     };
   }, []);
 
-  // Prefill attendees from the org roster for new resolutions aimed at
-  // org members only — unless the user has already typed a value.
+  // Prefill attendees from the org roster for new resolutions aimed at all
+  // members, unless the user already picked a group or typed a value.
   // A roster of 0 is also filled through so an empty group is detected.
   useEffect(() => {
     if (isEditing || rosterCount == null) return;
     if (attendeesTouchedRef.current) return;
     setProposal((current) => {
+      const hasStructuredAudience = Boolean(
+        current.targetProgram ||
+          current.targetYearLevel ||
+          current.targetSection,
+      );
       if (
-        current.targetAudience !== "Org Members Only" ||
+        hasStructuredAudience ||
+        current.targetAudience !== AUDIENCE_ALL_MEMBERS ||
         String(current.expectedAttendees ?? "").trim() !== ""
       ) {
         return current;
@@ -509,6 +674,25 @@ export default function ResolutionModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Preview the next auto-generated number for a new draft. The backend still
+  // assigns the authoritative number on save.
+  useEffect(() => {
+    if (isEditing) return;
+    let isCurrent = true;
+    API.get("/resolutions/next-number")
+      .then((response) => {
+        if (!isCurrent) return;
+        setNextResolutionNumber(response?.data?.resolutionNumber || "");
+      })
+      .catch(() => {
+        if (!isCurrent) return;
+        setNextResolutionNumber("");
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [isEditing]);
+
   // Prefill the project lead fields from the secretary's account for new
   // resolutions — unless the user has already typed a value.
   useEffect(() => {
@@ -544,7 +728,8 @@ export default function ResolutionModal({
         ? checked
         : name === "proposalTitle" ||
             name === "duesCollectionTitle" ||
-            name === "duesCollectionCategoryLabel"
+            name === "duesCollectionCategoryLabel" ||
+            name === "duesCollectionReasonOther"
           ? capitalizeTitle(value)
           : value;
     setProposal((current) => ({
@@ -554,23 +739,151 @@ export default function ResolutionModal({
     clearFieldError(name);
   };
 
+  const applyPlanProjectToProposal = (project) => {
+    if (!project) return;
+    const programService = String(project.programService || "").trim();
+    // The resolution title follows the project's Program / Service, falling
+    // back to its first title line. A manual title is never overwritten.
+    const autoTitle = buildResolutionTitle(
+      programService || getProjectTitleLine(project),
+    );
+    if (
+      autoTitle &&
+      (!String(title || "").trim() || title === autoResolutionTitleRef.current)
+    ) {
+      autoResolutionTitleRef.current = autoTitle;
+      setTitle(autoTitle);
+    }
+    setProposal((current) => {
+      // The linked project fixes the fee category, so it always follows the
+      // project instead of a manual pick.
+      const categoryLabel =
+        programService || getProjectTitleLine(project);
+      if (categoryLabel) autoFeeCategoryRef.current = categoryLabel;
+
+      // The collection title follows the same project, but stays editable. A
+      // manually typed title is kept.
+      const projectTitleLine = getProjectTitleLine(project);
+      const currentDuesTitle = String(
+        current.duesCollectionTitle || "",
+      ).trim();
+      const shouldDefaultDuesTitle =
+        Boolean(categoryLabel) &&
+        (!currentDuesTitle ||
+          currentDuesTitle === autoDuesTitleRef.current ||
+          currentDuesTitle === projectTitleLine ||
+          currentDuesTitle === String(current.proposalTitle || "").trim());
+      if (shouldDefaultDuesTitle) autoDuesTitleRef.current = categoryLabel;
+
+      return {
+        ...current,
+        proposalTitle: buildProposalTitle(programService, projectTitleLine) ||
+          current.proposalTitle,
+        projectObjectives: project.objectives || current.projectObjectives,
+        ...(categoryLabel
+          ? {
+              duesCollectionCategory: categoryLabel,
+              duesCollectionCategoryLabel: categoryLabel,
+            }
+          : {}),
+        ...(shouldDefaultDuesTitle
+          ? { duesCollectionTitle: categoryLabel }
+          : {}),
+      };
+    });
+  };
+
+  const handleMeetingChange = (event) => {
+    const nextMeetingId = event.target.value;
+    setMeetingId(nextMeetingId);
+    clearFieldError("meetingId");
+
+    const meeting = meetings.find(
+      (item) => String(item._id) === String(nextMeetingId),
+    );
+    const projectId = meeting?.plan?.projectId;
+
+    // A meeting without a plan snapshot clears any plan project carried over
+    // from the previous meeting.
+    if (!projectId) {
+      setSelectedPlanProjectId("");
+      // Drop a title that only came from the previous meeting's project.
+      if (title === autoResolutionTitleRef.current) {
+        autoResolutionTitleRef.current = "";
+        setTitle("");
+      }
+      return;
+    }
+
+    const linkedId = String(projectId);
+    setSelectedPlanProjectId(linkedId);
+
+    const project = (approvedPlan?.plan?.projects || []).find(
+      (item) => String(item._id) === linkedId,
+    );
+    applyPlanProjectToProposal(
+      project || {
+        _id: linkedId,
+        programService: meeting.plan?.programService || "",
+        title: meeting.plan?.projectTitle || "",
+        objectives: "",
+        budgetAmount: 0,
+      },
+    );
+    clearFieldError("proposalTitle");
+    clearFieldError("projectObjectives");
+  };
+
   const handleFeeCollectionToggle = (event) => {
     const checked = event.target.checked;
+    const linkedProgramService = getProjectFeeCategory(selectedPlanProject);
     duesHintAcknowledgedRef.current = false;
     setShowDuesHint(false);
     setIsDuesPlanCollapsed(false);
-    setProposal((current) => ({
-      ...current,
-      requiresFeeCollection: checked,
-      duesCollectionTitle:
-        checked && !String(current.duesCollectionTitle || "").trim()
-          ? current.proposalTitle || ""
-          : current.duesCollectionTitle,
-    }));
+    setProposal((current) => {
+      const currentCategory = String(
+        current.duesCollectionCategory || "",
+      ).trim();
+      const shouldDefaultCategory =
+        checked &&
+        Boolean(linkedProgramService) &&
+        (!currentCategory || currentCategory === autoFeeCategoryRef.current);
+      if (shouldDefaultCategory) autoFeeCategoryRef.current = linkedProgramService;
+      // The collection title also follows the linked project while it is still
+      // empty or was previously auto-filled.
+      const currentDuesTitle = String(
+        current.duesCollectionTitle || "",
+      ).trim();
+      const shouldDefaultDuesTitle =
+        checked &&
+        Boolean(linkedProgramService) &&
+        (!currentDuesTitle ||
+          currentDuesTitle === autoDuesTitleRef.current ||
+          currentDuesTitle === String(current.proposalTitle || "").trim());
+      if (shouldDefaultDuesTitle) autoDuesTitleRef.current = linkedProgramService;
+      return {
+        ...current,
+        requiresFeeCollection: checked,
+        duesCollectionTitle: shouldDefaultDuesTitle
+          ? linkedProgramService
+          : current.duesCollectionTitle ||
+            (checked ? current.proposalTitle || "" : ""),
+        // Fall back to the meeting's Program / Service when the collection is
+        // enabled before a project has been applied to the proposal.
+        ...(shouldDefaultCategory
+          ? {
+              duesCollectionCategory: linkedProgramService,
+              duesCollectionCategoryLabel: linkedProgramService,
+            }
+          : {}),
+      };
+    });
   };
 
   const handleDuesCategoryChange = (event) => {
     const value = event.target.value;
+    // A manual pick wins over the project's default from here on.
+    autoFeeCategoryRef.current = "";
     const category = feeCategories.find((item) => item.value === value);
     clearFieldError("duesCollectionCategory");
     clearFieldError("duesCollectionCategoryLabel");
@@ -602,6 +915,9 @@ export default function ResolutionModal({
           : titleWasAutoFilled && category?.label
             ? category.label
             : current.duesCollectionTitle;
+      if (nextTitle && nextTitle !== current.duesCollectionTitle) {
+        autoDuesTitleRef.current = nextTitle;
+      }
       return {
         ...current,
         duesCollectionCategory: value,
@@ -625,6 +941,45 @@ export default function ResolutionModal({
     return countUniqueMembers(filtered);
   };
 
+  // The audience columns. Section is intentionally left out for now, so a
+  // saved group only carries a program and a year level. A record saved with
+  // an older single label is parsed into those two columns.
+  const audienceSelection = useMemo(() => {
+    const structured = {
+      program: programShortLabel(proposal.targetProgram),
+      year: String(proposal.targetYearLevel || "").trim(),
+    };
+    if (structured.program || structured.year) return structured;
+    const parsed = parseAudienceSelection(
+      proposal.targetAudience,
+      rosterMembers,
+    );
+    if (!parsed) return null;
+    return { program: parsed.program, year: parsed.year };
+  }, [
+    proposal.targetAudience,
+    proposal.targetProgram,
+    proposal.targetYearLevel,
+    rosterMembers,
+  ]);
+  const audienceProgram = audienceSelection?.program || "";
+  const audienceYear = audienceSelection?.year || "";
+  const audienceGroups = useMemo(
+    () =>
+      buildAudienceGroups(rosterMembers, {
+        program: audienceProgram,
+        year: audienceYear,
+      }),
+    [rosterMembers, audienceProgram, audienceYear],
+  );
+  const audienceTracksRoster = Boolean(audienceSelection);
+  const audienceRosterCount = audienceTracksRoster
+    ? countAudienceMembers(rosterMembers, audienceSelection, rosterCount)
+    : null;
+  const audienceLabel = audienceSelection
+    ? composeAudienceLabel(audienceSelection)
+    : String(proposal.targetAudience || "").trim();
+
   const handleCollectionOnlyToggle = (event) => {
     const checked = event.target.checked;
     setProposal((current) => {
@@ -637,9 +992,11 @@ export default function ResolutionModal({
           ? true
           : current.requiresFeeCollection,
         duesCollectionTargetYearLevel: targetYear,
-        ...(checked && memberCount > 0
-          ? { expectedAttendees: String(memberCount) }
-          : {}),
+        ...(checked
+          ? memberCount > 0
+            ? { expectedAttendees: String(memberCount) }
+            : {}
+          : { duesCollectionReason: "", duesCollectionReasonOther: "" }),
       };
     });
     if (checked) {
@@ -687,17 +1044,42 @@ export default function ResolutionModal({
     resolutionFormRef.current?.requestSubmit();
   };
 
-  // Selecting the audience fills attendees from the roster; the field stays
-  // editable so the user can always type a manual count afterwards.
-  const handleAudienceChange = (event) => {
-    const audience = event.target.value;
-    setProposal((current) => ({
-      ...current,
-      targetAudience: audience,
-      ...(audience === "Org Members Only" && rosterCount != null
-        ? { expectedAttendees: String(rosterCount) }
-        : null),
-    }));
+  // Changing the program or year recomposes the saved label and fills
+  // attendees from that roster group. The field stays editable so the user
+  // can always type a manual count afterwards.
+  const handleAudienceSelectChange = (field) => (event) => {
+    const value = event.target.value;
+    setProposal((current) => {
+      const base = audienceSelection || {
+        program: "",
+        year: "",
+      };
+      const next = { ...base, [field]: value };
+
+      // A new program can drop the current year. Reset it instead of keeping
+      // a group that no longer exists in the roster.
+      const yearGroups = buildAudienceGroups(rosterMembers, {
+        program: next.program,
+      });
+      if (next.year && !yearGroups.years.includes(next.year)) next.year = "";
+
+      const audienceCount = countAudienceMembers(
+        rosterMembers,
+        next,
+        rosterCount,
+      );
+      return {
+        ...current,
+        targetProgram: next.program,
+        targetYearLevel: next.year,
+        targetSection: "",
+        targetAudience: composeAudienceLabel(next),
+        ...(audienceCount != null
+          ? { expectedAttendees: String(audienceCount) }
+          : {}),
+      };
+    });
+    attendeesTouchedRef.current = false;
   };
 
   const handleAttendeesChange = (event) => {
@@ -872,7 +1254,7 @@ export default function ResolutionModal({
   };
 
   const collapseDuesPlan = () => {
-    const errors = duesPlanFieldErrors(proposal);
+    const errors = duesPlanFieldErrors(effectiveProposal);
     if (errors.length > 0) {
       setFieldErrors((current) => {
         const next = { ...current };
@@ -959,10 +1341,10 @@ export default function ResolutionModal({
   };
 
   const fillAttendeesFromRoster = () => {
-    if (rosterCount == null) return;
+    if (audienceRosterCount == null) return;
     setProposal((current) => ({
       ...current,
-      expectedAttendees: String(rosterCount),
+      expectedAttendees: String(audienceRosterCount),
     }));
   };
 
@@ -1063,7 +1445,7 @@ export default function ResolutionModal({
     }
 
     if (proposal.requiresFeeCollection) {
-      const duesErrors = duesPlanFieldErrors(proposal);
+      const duesErrors = duesPlanFieldErrors(effectiveProposal);
       duesErrors.forEach(mark);
       if (duesErrors.length > 0) {
         setIsDuesPlanCollapsed(false);
@@ -1236,9 +1618,6 @@ export default function ResolutionModal({
         normalizedFundSources.reduce((sum, row) => sum + row.amount, 0) * 100,
       ) / 100;
 
-    const selectedMeeting = meetings.find(
-      (meeting) => String(meeting._id) === String(meetingId),
-    );
     const collectionTitle = String(proposal.duesCollectionTitle || "").trim();
     const collectionAmount = parseAmountInput(proposal.duesCollectionAmount);
     const collectionMembers = Math.max(
@@ -1250,8 +1629,18 @@ export default function ResolutionModal({
     const meetingVenue = String(selectedMeeting?.venue || "").trim();
     const venueIsKnown = venues.includes(meetingVenue);
 
+    const audiencePayload = audienceSelection
+      ? {
+          targetAudience: composeAudienceLabel(audienceSelection),
+          targetProgram: audienceSelection.program,
+          targetYearLevel: audienceSelection.year,
+          targetSection: "",
+        }
+      : { targetAudience: audienceLabel };
+
     const activityProposal = {
-      ...proposal,
+      ...effectiveProposal,
+      ...audiencePayload,
       proposalType: proposal.proposalType,
       duesCollectionTargetYearLevel:
         proposal.duesCollectionTargetYearLevel || "All",
@@ -1280,7 +1669,10 @@ export default function ResolutionModal({
               ? ""
               : meetingVenue || "Not applicable",
             expectedAttendees: collectionMembers,
-            targetAudience: "Org Members Only",
+            targetAudience: AUDIENCE_ALL_MEMBERS,
+            targetProgram: "",
+            targetYearLevel: "",
+            targetSection: "",
             sourceOfFunds: collectionTitle,
             totalBudgetAllocation: collectionTotal,
             requiresFeeCollection: true,
@@ -1316,6 +1708,24 @@ export default function ResolutionModal({
       ),
     );
     payload.append("activityProposal", JSON.stringify(activityProposal));
+    const planDocumentId =
+      meetingPlan?.document?._id ||
+      meetingPlan?.document ||
+      approvedPlan?._id ||
+      resolution?.plan?.document?._id ||
+      resolution?.plan?.document ||
+      "";
+    const planProjectId = meetingPlanLocked
+      ? meetingPlan.projectId
+      : selectedPlanProjectId;
+    payload.append(
+      "plan",
+      JSON.stringify(
+        planProjectId
+          ? { document: planDocumentId, projectId: planProjectId }
+          : null,
+      ),
+    );
     payload.append(
       "retainedAttachmentIds",
       JSON.stringify(retainedResolutionFiles.map((item) => item._id)),
@@ -1335,7 +1745,13 @@ export default function ResolutionModal({
         ? await API.put(`/resolutions/${resolution._id}`, payload)
         : await API.post("/resolutions", payload);
       const action = isEditing ? "updated" : "created";
-      showToast(`Resolution ${action} successfully.`, "success");
+      const savedNumber = response.data?.resolutionNumber;
+      showToast(
+        action === "created" && savedNumber
+          ? `Resolution created successfully: ${savedNumber}.`
+          : `Resolution ${action} successfully.`,
+        "success",
+      );
       onSaved(response.data, action);
     } catch (requestError) {
       const message = requestError.message || "Unable to save the resolution.";
@@ -1393,13 +1809,13 @@ export default function ResolutionModal({
     proposal.duesCollectionTitle || "Dues Collection",
   ).trim();
   const duesCategoryLabel =
-    proposal.duesCollectionCategory === "others"
-      ? String(proposal.duesCollectionCategoryLabel || "").trim()
+    effectiveProposal.duesCollectionCategory === "others"
+      ? String(effectiveProposal.duesCollectionCategoryLabel || "").trim()
       : feeCategories.find(
-          (item) => item.value === proposal.duesCollectionCategory,
+          (item) => item.value === effectiveProposal.duesCollectionCategory,
         )?.label ||
-        String(proposal.duesCollectionCategoryLabel || "").trim() ||
-        String(proposal.duesCollectionCategory || "").trim();
+        String(effectiveProposal.duesCollectionCategoryLabel || "").trim() ||
+        String(effectiveProposal.duesCollectionCategory || "").trim();
   const duesSource = hasDuesSource
     ? {
         name: duesSourceName,
@@ -1431,6 +1847,36 @@ export default function ResolutionModal({
         (duesSource ? duesSource.amount : 0)) *
         100,
     ) / 100;
+
+  // Warning-only comparison against the plan project's expected budget.
+  const fundingComparison = compareFundingToBudget({
+    expectedBudget: expectedProjectBudget,
+    duesExpected: duesExpectedTotal,
+    totalFunding: proposalTotal,
+  });
+  const fundingNotice =
+    fundingComparison.status === "below"
+      ? {
+          className: "border-amber-300 bg-amber-50 text-amber-900",
+          title: "Below expected budget",
+          message: `Total expected funding is ${formatPeso(proposalTotal)}, below the ${formatPeso(expectedProjectBudget)} expected budget by ${formatPeso(fundingComparison.gap)}.`,
+          hint: "Increase the collection or add another source of funds.",
+        }
+      : fundingComparison.status === "covered"
+        ? {
+            className: "border-slate-300 bg-white text-slate-700",
+            title: "Collection below budget, covered by other sources",
+            message: `Dues collection is ${formatPeso(duesExpectedTotal)}, ${formatPeso(fundingComparison.duesGap)} below the ${formatPeso(expectedProjectBudget)} expected budget. Other sources cover the remaining amount.`,
+            hint: "",
+          }
+        : fundingComparison.status === "met"
+          ? {
+              className: "border-emerald-200 bg-emerald-50 text-emerald-800",
+              title: "Meets expected budget",
+              message: `Total expected funding meets the ${formatPeso(expectedProjectBudget)} expected budget for this project / program.`,
+              hint: "",
+            }
+          : null;
 
   // Link a funding row to a created dues collection so the row amount can be
   // filled from its expected total. Matching accepts both the dropdown value
@@ -1489,23 +1935,6 @@ export default function ResolutionModal({
       : null;
   const linkedFeeTotal = feeExpectedTotal(linkedFee);
   const linkedFeeCollected = feeCollectedAmount(linkedFee);
-
-  // Source of funds is for non-borrowed sources only. Other dues collections
-  // are handled by the Borrowed Funds section, so the dropdown only offers a
-  // typed custom source.
-  const sourceSuggestions = (query) => {
-    const other = {
-      key: "common-others",
-      kind: "other",
-      name: "Others",
-      collected: null,
-      expected: null,
-      amount: null,
-    };
-    const raw = String(query || "").trim().toLowerCase();
-    if (!raw || "others".includes(raw)) return [other];
-    return [];
-  };
 
   const chooseSourceSuggestion = (index, suggestion) => {
     if (suggestion.kind === "duesPlan") {
@@ -1664,10 +2093,7 @@ export default function ResolutionModal({
                   <select
                     className={withFieldError("meetingId")}
                     value={meetingId}
-                    onChange={(event) => {
-                      setMeetingId(event.target.value);
-                      clearFieldError("meetingId");
-                    }}
+                    onChange={handleMeetingChange}
                     required
                   >
                     <option value="">Choose a held meeting</option>
@@ -1694,6 +2120,24 @@ export default function ResolutionModal({
                   )}
                 </label>
                 <label className={`${labelClass} md:col-span-2`}>
+                  Resolution Number
+                  <input
+                    className={`${inputClass} bg-slate-50 text-slate-500`}
+                    value={
+                      resolution?.resolutionNumber ||
+                      nextResolutionNumber ||
+                      "Generating..."
+                    }
+                    readOnly
+                    tabIndex={-1}
+                    aria-label="Resolution number"
+                  />
+                  <span className="mt-1 block text-[10px] font-normal text-slate-400">
+                    Assigned automatically using the organization acronym,
+                    academic year, and sequence.
+                  </span>
+                </label>
+                <label className={`${labelClass} md:col-span-2`}>
                   Resolution Title <span className="text-rose-600">*</span>
                   <input
                     className={withFieldError("title")}
@@ -1703,11 +2147,15 @@ export default function ResolutionModal({
                       clearFieldError("title");
                     }}
                     maxLength={200}
-                    placeholder="Intrams 2026 Resolution"
+                    placeholder="CICSSO Week Resolution"
                     required
                   />
-                  <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
-                    {String(title || "").length}/200
+                  <span className="mt-1 flex items-center justify-between gap-2 text-[10px] font-normal text-slate-400">
+                    <span>
+                      Auto-filled from the meeting's Program / Service. You can
+                      edit it.
+                    </span>
+                    <span>{String(title || "").length}/200</span>
                   </span>
                 </label>
               </div>
@@ -1728,6 +2176,61 @@ export default function ResolutionModal({
                 />
                 Collection only (no activity will be held)
               </label>
+              {proposal.proposalType === "collection" && (
+                <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <label className={labelClass}>
+                    Reason for collection{" "}
+                    <span className="text-rose-600">*</span>
+                    <select
+                      className={withFieldError("duesCollectionReason")}
+                      name="duesCollectionReason"
+                      value={proposal.duesCollectionReason}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setProposal((current) => ({
+                          ...current,
+                          duesCollectionReason: value,
+                          ...(value === "Others"
+                            ? {}
+                            : { duesCollectionReasonOther: "" }),
+                        }));
+                        clearFieldError("duesCollectionReason");
+                        if (value !== "Others") {
+                          clearFieldError("duesCollectionReasonOther");
+                        }
+                      }}
+                      required
+                    >
+                      <option value="">Select a reason</option>
+                      {COLLECTION_REASONS.map((reason) => (
+                        <option key={reason} value={reason}>
+                          {reason}
+                        </option>
+                      ))}
+                      <option value="Others">Others</option>
+                    </select>
+                    <span className="mt-1 block text-[10px] font-normal text-slate-500">
+                      Collection only resolutions hold no activity, so the
+                      reason is recorded here.
+                    </span>
+                  </label>
+                  {proposal.duesCollectionReason === "Others" && (
+                    <label className={labelClass}>
+                      Specify reason{" "}
+                      <span className="text-rose-600">*</span>
+                      <input
+                        className={withFieldError("duesCollectionReasonOther")}
+                        name="duesCollectionReasonOther"
+                        value={proposal.duesCollectionReasonOther}
+                        onChange={updateProposalField}
+                        maxLength={150}
+                        placeholder="Fine collection for missed activities"
+                        required
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
               <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div
                   className={
@@ -1736,6 +2239,41 @@ export default function ResolutionModal({
                       : "contents"
                   }
                 >
+                {meetingPlanLocked && (
+                  <div className={`${labelClass} md:col-span-2`}>
+                    Program / Service
+                    <div className="mt-1 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        {meetingPlan.programService ||
+                          getProjectTitleLine({
+                            title: meetingPlan.projectTitle,
+                          }) ||
+                          "Linked Organization Plan project"}
+                      </span>
+                      <span className="rounded-md border border-[#4A0E17]/20 bg-[#4A0E17]/5 px-2 py-0.5 text-[10px] font-bold text-[#4A0E17]">
+                        From meeting
+                      </span>
+                    </div>
+                    <span className="mt-1 block text-[10px] font-normal text-slate-400">
+                      Locked to the Program / Service of the selected meeting.
+                    </span>
+                  </div>
+                )}
+                {selectedPlanProject && (
+                  <div className={`${labelClass} md:col-span-2`}>
+                    Expected budget for this project / program
+                    <div className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        {expectedProjectBudget > 0
+                          ? formatPeso(expectedProjectBudget)
+                          : "No expected budget set in the plan"}
+                      </span>
+                    </div>
+                    <span className="mt-1 block text-[10px] font-normal text-slate-400">
+                      For reference only. Add the actual source of funds below.
+                    </span>
+                  </div>
+                )}
                 <label className={labelClass}>
                   Proposal Title <span className="text-rose-600">*</span>
                   <input
@@ -1853,20 +2391,68 @@ export default function ResolutionModal({
                     />
                   </label>
                 )}
-                <label className={`${labelClass} md:col-span-2`}>
-                  Target Audience <span className="text-rose-600">*</span>
-                  <select
-                    className={inputClass}
-                    name="targetAudience"
-                    value={proposal.targetAudience}
-                    onChange={handleAudienceChange}
-                    required
-                  >
-                    {audiences.map((item) => (
-                      <option key={item}>{item}</option>
-                    ))}
-                  </select>
-                </label>
+                <div className={`${labelClass} md:col-span-2`}>
+                  <span>
+                    Target Audience <span className="text-rose-600">*</span>
+                  </span>
+                  <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="text-[10px] font-bold text-slate-500">
+                      Program
+                      <select
+                        className={inputClass}
+                        name="targetProgram"
+                        value={audienceProgram}
+                        onChange={handleAudienceSelectChange("program")}
+                      >
+                        <option value="">All programs</option>
+                        {audienceGroups.programs.map((program) => (
+                          <option key={program} value={program}>
+                            All {program}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-[10px] font-bold text-slate-500">
+                      Year level
+                      <select
+                        className={inputClass}
+                        name="targetYearLevel"
+                        value={audienceYear}
+                        onChange={handleAudienceSelectChange("year")}
+                      >
+                        <option value="">All year levels</option>
+                        {audienceGroups.years.map((year) => (
+                          <option key={year} value={year}>
+                            {year}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <span className="mt-1 block text-[10px] font-normal text-slate-500">
+                    {audienceTracksRoster ? (
+                      <>
+                        Target audience:{" "}
+                        <span className="font-bold text-slate-700">
+                          {audienceLabel}
+                        </span>
+                        .
+                        {audienceRosterCount != null &&
+                          ` ${audienceRosterCount} ${
+                            audienceRosterCount === 1 ? "member" : "members"
+                          } registered.`}
+                      </>
+                    ) : (
+                      <>
+                        Saved audience:{" "}
+                        <span className="font-bold text-slate-700">
+                          {audienceLabel}
+                        </span>
+                        . Pick a program, year level, or section to update it.
+                      </>
+                    )}
+                  </span>
+                </div>
                 <label className={labelClass}>
                   Expected Attendees <span className="text-rose-600">*</span>
                   <input
@@ -1884,22 +2470,22 @@ export default function ResolutionModal({
                     <span className="mt-1 block text-[10px] font-normal text-slate-500">
                       {hasZeroAttendees ? (
                         <span className="font-bold text-amber-700">
-                          No attendees in {proposal.targetAudience}.
+                          No attendees in {audienceLabel}.
                         </span>
-                      ) : proposal.targetAudience === "Org Members Only" ? (
+                      ) : audienceTracksRoster ? (
                         <>
-                          Total members registered in{" "}
-                          {proposal.targetAudience} is {rosterCount}.{" "}
-                          {rosterCount === 0 &&
+                          Members registered in {audienceLabel}:{" "}
+                          {audienceRosterCount}.{" "}
+                          {audienceRosterCount === 0 &&
                             "No members to invite yet. Register members first. "}
                         </>
                       ) : (
                         <>
                           Enter the expected number of attendees for{" "}
-                          {proposal.targetAudience}.
+                          {audienceLabel}.
                         </>
                       )}{" "}
-                      {proposal.targetAudience === "Org Members Only" && (
+                      {audienceTracksRoster && (
                         <button
                           type="button"
                           onClick={fillAttendeesFromRoster}
@@ -2014,22 +2600,45 @@ export default function ResolutionModal({
                         <span className="text-rose-600">*</span>
                         <select
                           className={withFieldError("duesCollectionCategory")}
-                          value={proposal.duesCollectionCategory}
+                          value={
+                            lockedFeeCategory ||
+                            proposal.duesCollectionCategory
+                          }
                           onChange={handleDuesCategoryChange}
                           required
                         >
                           <option value="">Select a fee category</option>
                           {feeCategories.map((item) => (
-                            <option key={item.value} value={item.value}>
+                            <option
+                              key={item.value}
+                              value={item.value}
+                              disabled={
+                                Boolean(lockedFeeCategory) &&
+                                item.value !== lockedFeeCategory
+                              }
+                            >
                               {item.label}
                             </option>
                           ))}
+                          {lockedFeeCategory &&
+                            !feeCategories.some(
+                              (item) => item.value === lockedFeeCategory,
+                            ) && (
+                              <option value={lockedFeeCategory}>
+                                {lockedFeeCategory}
+                              </option>
+                            )}
                           {proposal.duesCollectionCategory &&
+                            proposal.duesCollectionCategory !==
+                              lockedFeeCategory &&
                             !feeCategories.some(
                               (item) =>
                                 item.value === proposal.duesCollectionCategory,
                             ) && (
-                              <option value={proposal.duesCollectionCategory}>
+                              <option
+                                value={proposal.duesCollectionCategory}
+                                disabled={Boolean(lockedFeeCategory)}
+                              >
                                 {String(
                                   proposal.duesCollectionCategoryLabel || "",
                                 ).trim() ||
@@ -2037,8 +2646,15 @@ export default function ResolutionModal({
                               </option>
                             )}
                         </select>
+                        <span className="mt-1 block text-[10px] font-normal text-slate-500">
+                          {lockedFeeCategory
+                            ? "Locked to the Program / Service of the linked Organization Plan project."
+                            : feeCategories.length > 0
+                              ? "Categories come from the approved Organization Plan projects."
+                              : "No approved Organization Plan projects found. Approve a plan first."}
+                        </span>
                       </label>
-                      {proposal.duesCollectionCategory === "others" && (
+                      {effectiveProposal.duesCollectionCategory === "others" && (
                         <label className={labelClass}>
                           Specify Fee Category{" "}
                           <span className="text-rose-600">*</span>
@@ -2050,7 +2666,7 @@ export default function ResolutionModal({
                             value={proposal.duesCollectionCategoryLabel}
                             onChange={updateProposalField}
                             maxLength={150}
-                            placeholder="e.g. Cultural Fee"
+                            placeholder="Cultural Fee"
                             required
                           />
                         </label>
@@ -2064,7 +2680,7 @@ export default function ResolutionModal({
                           value={proposal.duesCollectionTitle}
                           onChange={updateProposalField}
                           maxLength={50}
-                          placeholder="e.g. Intrams 2026"
+                          placeholder="Intrams 2026"
                           required
                         />
                         <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
@@ -2163,6 +2779,23 @@ export default function ResolutionModal({
                       created for this resolution.
                     </p>
                       </>
+                    )}
+                    {fundingNotice && (
+                      <div
+                        className={`mt-3 rounded-lg border px-3 py-2 ${fundingNotice.className}`}
+                      >
+                        <p className="text-[10px] font-black uppercase tracking-wide">
+                          {fundingNotice.title}
+                        </p>
+                        <p className="mt-0.5 text-[10px] font-semibold">
+                          {fundingNotice.message}
+                        </p>
+                        {fundingNotice.hint && (
+                          <p className="mt-0.5 text-[10px] font-normal">
+                            {fundingNotice.hint}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -2649,15 +3282,12 @@ export default function ResolutionModal({
                           </button>
                           {openSourceIndex === index &&
                             (() => {
-                              const suggestions = sourceSuggestions(
+                              const suggestions = buildSourceSuggestions(
                                 source.name,
                               );
                               if (suggestions.length === 0) return null;
-                              const duesSuggestions = suggestions.filter(
-                                (item) => item.kind === "fee",
-                              );
-                              const duesPlanSuggestions = suggestions.filter(
-                                (item) => item.kind === "duesPlan",
+                              const commonSuggestions = suggestions.filter(
+                                (item) => item.kind === "common",
                               );
                               const otherSuggestions = suggestions.filter(
                                 (item) => item.kind === "other",
@@ -2670,104 +3300,50 @@ export default function ResolutionModal({
                                   }}
                                   className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 shadow-2xl ring-1 ring-slate-900/5"
                                 >
-                                  {duesPlanSuggestions.length > 0 && (
-                                    <>
-                                      <p className="px-3 pb-1 pt-2 text-[9px] font-black uppercase tracking-[0.12em] text-emerald-600">
-                                        Dues collection plan
-                                      </p>
-                                      {duesPlanSuggestions.map((item) => (
-                                        <button
-                                          key={item.key}
-                                          type="button"
-                                          onClick={() =>
-                                            chooseSourceSuggestion(index, item)
-                                          }
-                                          className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-emerald-50/60"
-                                        >
-                                          <span className="min-w-0 whitespace-normal break-words">
-                                            <span className="block font-semibold text-slate-700">
-                                              {item.name}
-                                            </span>
-                                            <span className="mt-0.5 inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
-                                              Auto added
-                                            </span>
-                                          </span>
-                                          <span className="shrink-0 whitespace-nowrap text-right leading-tight">
-                                            <span className="block text-[10px] font-bold text-emerald-700">
-                                              {formatPeso(item.expected)} expected
-                                            </span>
-                                            <span className="block text-[9px] font-semibold text-slate-400">
-                                              {item.studentCount} ×{" "}
-                                              {formatPeso(item.ratePerStudent)}
-                                            </span>
-                                          </span>
-                                        </button>
-                                      ))}
-                                    </>
+                                  {commonSuggestions.length > 0 && (
+                                    <p className="px-3 pb-1 pt-2 text-[9px] font-black uppercase tracking-[0.12em] text-slate-400">
+                                      Common sources
+                                    </p>
                                   )}
-                                  {(duesSuggestions.length > 0 ||
-                                    otherSuggestions.length > 0) && (
+                                  {commonSuggestions.map((item) => (
+                                    <button
+                                      key={item.key}
+                                      type="button"
+                                      onClick={() =>
+                                        chooseSourceSuggestion(index, item)
+                                      }
+                                      className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
+                                    >
+                                      <span className="font-semibold text-slate-700">
+                                        {item.name}
+                                      </span>
+                                      <span className="text-[10px] font-semibold text-slate-400">
+                                        Add source
+                                      </span>
+                                    </button>
+                                  ))}
+                                  {otherSuggestions.length > 0 && (
                                     <>
-                                      {duesSuggestions.length > 0 && (
-                                        <p className="px-3 pb-1 pt-2 text-[9px] font-black uppercase tracking-[0.12em] text-slate-400">
-                                          Dues collections
-                                        </p>
+                                      {commonSuggestions.length > 0 && (
+                                        <div className="mx-3 my-1 border-t border-slate-100" />
                                       )}
-                                      {duesSuggestions.map((item) => (
+                                      {otherSuggestions.map((item) => (
                                         <button
                                           key={item.key}
                                           type="button"
                                           onClick={() =>
                                             chooseSourceSuggestion(index, item)
                                           }
-                                          className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
+                                          className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
                                         >
-                                          <span
-                                            className="min-w-0 whitespace-normal break-words font-semibold text-slate-700"
-                                            title={item.name}
-                                          >
+                                          <span className="font-semibold text-slate-700">
                                             {item.name}
                                           </span>
-                                          <span className="shrink-0 whitespace-nowrap text-right leading-tight">
-                                            <span className="block text-[10px] font-bold text-[#4A0E17]">
-                                              {formatPeso(item.collected)}{" "}
-                                              collected
-                                            </span>
-                                            <span className="block text-[9px] font-semibold text-slate-400">
-                                              {item.expected != null
-                                                ? `${formatPeso(item.expected)} expected`
-                                                : "No expected amount set"}
-                                            </span>
+                                          <span className="text-[10px] font-semibold text-slate-400">
+                                            Type a custom source
                                           </span>
                                         </button>
                                       ))}
-                                      {otherSuggestions.length > 0 && (
-                                        <>
-                                          {duesSuggestions.length > 0 && (
-                                            <div className="mx-3 my-1 border-t border-slate-100" />
-                                          )}
-                                          {otherSuggestions.map((item) => (
-                                            <button
-                                              key={item.key}
-                                              type="button"
-                                              onClick={() =>
-                                                chooseSourceSuggestion(
-                                                  index,
-                                                  item,
-                                                )
-                                              }
-                                              className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-slate-50"
-                                            >
-                                              <span className="font-semibold text-slate-700">
-                                                {item.name}
-                                              </span>
-                                              <span className="text-[10px] font-semibold text-slate-400">
-                                                Type a custom source
-                                              </span>
-                                            </button>
-                                          ))}
-                                        </>
-                                      )}
                                     </>
                                   )}
                                 </div>
@@ -2986,7 +3562,7 @@ export default function ResolutionModal({
             </section>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-4">
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-4">
             <button
               type="button"
               onClick={onClose}

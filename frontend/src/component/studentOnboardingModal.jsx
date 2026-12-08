@@ -1,7 +1,12 @@
 import { useState, useEffect } from "react";
 import API from "../api/axios";
 import { useToast } from "../util/toastContext";
-import { applySectionPrefix, getSectionPrefix } from "../util/academicSection";
+import {
+  applySectionPrefix,
+  formatSectionInput,
+  getSectionPrefix,
+  normalizeSection,
+} from "../util/academicSection";
 import {
   CONTACT_NUMBER_ERROR,
   CONTACT_NUMBER_LENGTH,
@@ -305,7 +310,11 @@ export default function StudentOnboardingModal({
       college: formData.college,
       organizationId: formData.organizationId,
       program: formData.program,
-      section: formData.section.trim(),
+      section: normalizeSection(
+        formData.section,
+        formData.program,
+        formData.yearLevel,
+      ),
       yearLevel: formData.yearLevel,
     };
 
@@ -588,10 +597,12 @@ export default function StudentOnboardingModal({
                   maxLength={50}
                   placeholder={
                     getSectionPrefix(formData.program, formData.yearLevel) ||
-                    "e.g. BSIS - 2 A"
+                    "BSIS-2A"
                   }
                   value={formData.section}
-                  onChange={(e) => updateForm("section", e.target.value)}
+                  onChange={(e) =>
+                    updateForm("section", formatSectionInput(e.target.value))
+                  }
                   className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A0E17] bg-white font-medium text-slate-800 placeholder:text-slate-400"
                 />
                 <p className="text-[10px] text-slate-400 mt-1">
@@ -671,7 +682,7 @@ export default function StudentOnboardingModal({
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Juan"
+                    placeholder="Juan"
                     value={formData.firstName}
                     onChange={(e) => updateForm("firstName", e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#4A0E17] font-medium text-xs placeholder:text-slate-400"
@@ -704,7 +715,7 @@ export default function StudentOnboardingModal({
                   <input
                     type="text"
                     required
-                    placeholder="e.g. De La Cruz"
+                    placeholder="De La Cruz"
                     value={formData.lastName}
                     onChange={(e) => updateForm("lastName", e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#4A0E17] font-medium text-xs placeholder:text-slate-400"
@@ -728,12 +739,15 @@ export default function StudentOnboardingModal({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Student ID Number <span className="text-rose-600">*</span>
+                    Student ID Number{" "}
+                    <span className="text-rose-600">*</span>{" "}
+                    <span className="font-normal text-slate-400">
+                      (202645874)
+                    </span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="202645874"
                     value={formData.idNumber}
                     onChange={(e) => updateForm("idNumber", e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#4A0E17] font-medium placeholder:text-slate-400 shadow-sm"

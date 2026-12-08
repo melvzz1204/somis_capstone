@@ -4,6 +4,8 @@ const path = require("path");
 const { randomUUID } = require("crypto");
 
 const MAX_DOCUMENT_FILES = 10;
+const MAX_ACCOMPLISHMENT_PHOTOS = 40;
+const MAX_ROSTER_PHOTOS = 30;
 const MAX_DOCUMENT_FILE_SIZE = 10 * 1024 * 1024;
 const uploadDir = path.join(process.cwd(), "uploads", "organization-documents");
 
@@ -60,20 +62,35 @@ const storage = multer.diskStorage({
   },
 });
 
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
 const organizationDocumentUpload = multer({
   storage,
   limits: {
     fileSize: MAX_DOCUMENT_FILE_SIZE,
-    files: MAX_DOCUMENT_FILES,
+    files:
+      MAX_DOCUMENT_FILES + MAX_ACCOMPLISHMENT_PHOTOS + MAX_ROSTER_PHOTOS,
   },
   fileFilter: (_req, file, callback) => {
     const extension = path.extname(file.originalname).toLowerCase();
     const acceptedMimeTypes = allowedFileTypes.get(extension);
+    const isPhotoField =
+      file.fieldname === "accomplishmentPhotos" ||
+      file.fieldname === "rosterPhotos";
 
     if (!acceptedMimeTypes || !acceptedMimeTypes.has(file.mimetype)) {
       callback(
         new Error(
           "Unsupported attachment type. Use PDF, Word, Excel, PNG, JPG, GIF, or WEBP files.",
+        ),
+      );
+      return;
+    }
+
+    if (isPhotoField && !IMAGE_EXTENSIONS.has(extension)) {
+      callback(
+        new Error(
+          "Proof photos must be PNG, JPG, GIF, or WEBP images.",
         ),
       );
       return;
@@ -85,5 +102,7 @@ const organizationDocumentUpload = multer({
 
 module.exports = organizationDocumentUpload;
 module.exports.MAX_DOCUMENT_FILES = MAX_DOCUMENT_FILES;
+module.exports.MAX_ACCOMPLISHMENT_PHOTOS = MAX_ACCOMPLISHMENT_PHOTOS;
+module.exports.MAX_ROSTER_PHOTOS = MAX_ROSTER_PHOTOS;
 module.exports.MAX_DOCUMENT_FILE_SIZE = MAX_DOCUMENT_FILE_SIZE;
 module.exports.allowedFileTypes = allowedFileTypes;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import API from "../../api/axios";
 import { useToast } from "../../util/toastContext";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
@@ -11,6 +11,7 @@ import {
 } from "../../util/meetingStatus";
 
 const emptyForm = {
+  planProjectId: "",
   title: "",
   description: "",
   startDateTime: "",
@@ -20,6 +21,15 @@ const emptyForm = {
   targetYear: "",
   targetSection: "",
 };
+
+const getProjectTitleLine = (project) =>
+  String(project?.title || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean) || "";
+
+const getProjectLabel = (project) =>
+  project?.programService || getProjectTitleLine(project) || "Untitled project";
 
 const YEAR_OPTIONS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"];
 
@@ -83,6 +93,11 @@ export default function MeetingManager() {
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState(UPCOMING);
   const [now, setNow] = useState(() => new Date().getTime());
+  const [planStatus, setPlanStatus] = useState({
+    approved: null,
+    academicYear: "",
+    plan: null,
+  });
 
   // Attendance marking (president): roster + RSVPs + saved present/absent.
   const [attendanceMeeting, setAttendanceMeeting] = useState(null);
@@ -138,6 +153,35 @@ export default function MeetingManager() {
 
   useRealtimeRefresh(["meetings"], loadMeetings);
 
+  const loadPlanStatus = useCallback(async () => {
+    try {
+      const response = await API.get("/organization-documents/plan-status");
+      setPlanStatus({
+        approved: Boolean(response?.data?.approved),
+        academicYear: response?.data?.academicYear || "",
+        plan: response?.data?.plan || null,
+      });
+    } catch {
+      // The backend still enforces the gate; leave the form usable when the
+      // status check itself fails.
+    }
+  }, []);
+
+  useEffect(() => {
+    const request = window.setTimeout(() => {
+      loadPlanStatus();
+    }, 0);
+    return () => window.clearTimeout(request);
+  }, [loadPlanStatus]);
+
+  useRealtimeRefresh(["organization-documents"], loadPlanStatus);
+
+  const planRequired = planStatus.approved === false;
+  const planProjects = useMemo(
+    () => planStatus.plan?.plan?.projects || [],
+    [planStatus.plan],
+  );
+
   // Keep the Upcoming/Past tabs in sync as meetings end over time.
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date().getTime()), 60000);
@@ -153,12 +197,28 @@ export default function MeetingManager() {
           : event.target.value,
     }));
 
+  // Choosing a Program / Service seeds the meeting with that plan project's
+  // details. Both fields stay editable afterwards.
+  const handlePlanProjectChange = (event) => {
+    const projectId = event.target.value;
+    const project = planProjects.find(
+      (item) => String(item._id) === projectId,
+    );
+    setForm((current) => ({
+      ...current,
+      planProjectId: projectId,
+      title: project ? getProjectLabel(project) : current.title,
+      description: project ? String(project.title || "") : current.description,
+    }));
+  };
+
   const resetForm = () => {
     setForm(emptyForm);
     setEditingMeeting(null);
   };
 
   const openCreate = () => {
+    if (planRequired) return;
     resetForm();
     setIsFormOpen(true);
     ensureSectionOptions();
@@ -167,6 +227,9 @@ export default function MeetingManager() {
   const openEdit = (meeting) => {
     setEditingMeeting(meeting);
     setForm({
+      planProjectId: meeting.plan?.projectId
+        ? String(meeting.plan.projectId)
+        : "",
       title: meeting.title || "",
       description: meeting.description || "",
       startDateTime: toDateTimeLocal(meeting.startDateTime),
@@ -189,11 +252,21 @@ export default function MeetingManager() {
     event.preventDefault();
     setError("");
     setIsSaving(true);
+    const { planProjectId } = form;
     const payload = {
       ...form,
       startDateTime: toApiDateTime(form.startDateTime),
       endDateTime: toApiDateTime(form.endDateTime),
+      // The meeting is grounded on one Program / Service from the approved
+      // Organization Plan. The resolution it produces inherits this snapshot.
+      plan: planProjectId
+        ? {
+            document: planStatus.plan?._id || null,
+            projectId: planProjectId,
+          }
+        : null,
     };
+    delete payload.planProjectId;
     try {
       if (editingMeeting) {
         const response = await API.patch(
@@ -491,11 +564,30 @@ export default function MeetingManager() {
         <button
           type="button"
           onClick={() => (isFormOpen ? closeForm() : openCreate())}
-          className="self-start rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520] sm:self-auto"
+          disabled={planRequired}
+          title={
+            planRequired
+              ? "Approve the Organization Plan before creating meetings"
+              : undefined
+          }
+          className="self-start rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520] disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
         >
           {isFormOpen ? "Close Form" : "+ Add Meeting"}
         </button>
       </div>
+
+      {planRequired && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="text-xs font-extrabold text-amber-900">
+            Organization Plan required
+          </p>
+          <p className="mt-1 text-[11px] leading-5 text-amber-800">
+            The Organization Plan for AY {planStatus.academicYear} must be
+            approved before scheduling meetings. Open the Organization Plan tab
+            to submit or review it.
+          </p>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
@@ -550,6 +642,41 @@ export default function MeetingManager() {
             )}
           </div>
           <label className="text-xs font-bold text-slate-700 md:col-span-2">
+            Program / Service *
+            <select
+              required
+              name="planProjectId"
+              value={form.planProjectId}
+              onChange={handlePlanProjectChange}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
+            >
+              <option value="">Choose a Program / Service</option>
+              {planProjects.map((project) => (
+                <option key={project._id} value={project._id}>
+                  {getProjectLabel(project)}
+                </option>
+              ))}
+              {form.planProjectId &&
+                !planProjects.some(
+                  (project) =>
+                    String(project._id) === String(form.planProjectId),
+                ) && (
+                  <option value={form.planProjectId}>
+                    {editingMeeting?.plan?.programService ||
+                      getProjectTitleLine({
+                        title: editingMeeting?.plan?.projectTitle,
+                      }) ||
+                      "Current Program / Service"}
+                  </option>
+                )}
+            </select>
+            <span className="mt-1 block text-[10px] font-normal text-slate-400">
+              {planStatus.approved
+                ? `From the approved AY ${planStatus.academicYear} Organization Plan. The resolution for this meeting will use the same project.`
+                : "An approved Organization Plan is required before scheduling a meeting."}
+            </span>
+          </label>
+          <label className="text-xs font-bold text-slate-700 md:col-span-2">
             Meeting title *
             <input
               required
@@ -557,7 +684,7 @@ export default function MeetingManager() {
               value={form.title}
               onChange={updateField}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="e.g. General Membership Meeting"
+              placeholder="General Membership Meeting"
             />
           </label>
           <label className="text-xs font-bold text-slate-700">
@@ -590,7 +717,7 @@ export default function MeetingManager() {
               value={form.venue}
               onChange={updateField}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="e.g. AVR, Gymnasium"
+              placeholder="AVR, Gymnasium"
             />
           </label>
           <label className="text-xs font-bold text-slate-700">
@@ -631,7 +758,7 @@ export default function MeetingManager() {
               list="meeting-section-options"
               maxLength={60}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="e.g. BSIS - 2 A"
+              placeholder="BSIS - 2 A"
             />
             <datalist id="meeting-section-options">
               {sectionOptions.map((section) => (
@@ -697,6 +824,15 @@ export default function MeetingManager() {
                     <span className="rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2 py-0.5 text-[10px] font-bold text-[#7A610D]">
                       {meeting.audience}
                     </span>
+                    {(meeting.plan?.programService ||
+                      meeting.plan?.projectTitle) && (
+                      <span className="rounded-md border border-[#4A0E17]/20 bg-[#4A0E17]/5 px-2 py-0.5 text-[10px] font-bold text-[#4A0E17]">
+                        {meeting.plan.programService ||
+                          getProjectTitleLine({
+                            title: meeting.plan.projectTitle,
+                          })}
+                      </span>
+                    )}
                     {(meeting.joinCount ?? 0) > 0 && (
                       <span className="rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700">
                         👥 {meeting.joinCount} joining

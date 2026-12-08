@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api/axios";
 import ResolutionReview from "../component/organization-main/resolutionReview";
+import OrganizationDocumentWorkspace from "../component/organization-main/organizationDocumentWorkspace";
 import { SignatoryStatusText } from "../component/organization-main/signatoryStatusText";
 import LogoutButton from "../component/logoutButton";
 import NavCountBadge from "../component/navCountBadge";
@@ -41,6 +42,22 @@ const FileCheckIcon = ({ className = "w-4 h-4" }) => (
   </svg>
 );
 
+const FileTextIcon = ({ className = "w-4 h-4" }) => (
+  <svg
+    className={className}
+    fill="none"
+    stroke="currentColor"
+    viewBox="0 0 24 24"
+  >
+    <path
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2"
+      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h7l5 5v11a2 2 0 01-2 2z"
+    />
+  </svg>
+);
+
 const ShieldIcon = ({ className = "w-5 h-5" }) => (
   <svg
     className={className}
@@ -62,6 +79,7 @@ const PENDING_STATUS = "Pending Director Review";
 export default function DirectorDashboard() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("overview");
+  const [documentView, setDocumentView] = useState("plan");
   const [user, setUser] = useState(null);
   const [resolutions, setResolutions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -73,6 +91,9 @@ export default function DirectorDashboard() {
   const selectTab = (tab) => {
     setActiveTab(tab);
     if (tab === "resolutions") markNotificationsSeen("resolutions");
+    if (tab === "documents") {
+      markNotificationsSeen(["activityPlan", "annualReport"]);
+    }
   };
 
   const refreshResolutions = useCallback(async () => {
@@ -154,6 +175,15 @@ export default function DirectorDashboard() {
       shortLabel: "Resolutions",
       icon: <FileCheckIcon />,
       count: notificationCounts.resolutions,
+    },
+    {
+      id: "documents",
+      label: "Document Review",
+      shortLabel: "Documents",
+      icon: <FileTextIcon />,
+      count:
+        Number(notificationCounts.activityPlan || 0) +
+        Number(notificationCounts.annualReport || 0),
     },
   ];
 
@@ -242,8 +272,8 @@ export default function DirectorDashboard() {
                   Welcome back, {user.name}
                 </h1>
                 <p className="hidden sm:block truncate text-[11px] text-slate-500">
-                  Review resolutions cleared by the dean before OVPSAS final
-                  approval
+                  Review resolutions and documents cleared by the dean before
+                  OVPSAS final approval
                 </p>
               </div>
             </div>
@@ -312,9 +342,9 @@ export default function DirectorDashboard() {
                       Director Approval Responsibility
                     </h3>
                     <p className="mt-1 text-xs leading-5 text-slate-600">
-                      Only resolutions approved by the department dean appear
-                      in your queue. Your approval records an e-signature and
-                      forwards the resolution to OVPSAS for final approval.
+                      Only resolutions and documents approved by the department
+                      dean appear in your queue. Your approval forwards them to
+                      OVPSAS for final approval.
                     </p>
                     <button
                       type="button"
@@ -337,6 +367,63 @@ export default function DirectorDashboard() {
               onReview={handleResolutionReview}
               reviewRole="director"
             />
+          )}
+
+          {activeTab === "documents" && (
+            <div className="space-y-4">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+                <div>
+                  <h2 className="text-lg font-extrabold text-[#4A0E17]">
+                    Document Review
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Organization Plans and Accomplishment Reports forwarded by
+                    the dean.
+                  </p>
+                </div>
+                <div
+                  className="inline-flex rounded-lg bg-slate-200/70 p-1"
+                  role="tablist"
+                  aria-label="Document type"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={documentView === "plan"}
+                    onClick={() => setDocumentView("plan")}
+                    className={`rounded-md px-3 py-1.5 text-[10px] font-black uppercase tracking-wide transition-all ${
+                      documentView === "plan"
+                        ? "bg-white text-[#4A0E17] shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Organization Plans
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={documentView === "report"}
+                    onClick={() => setDocumentView("report")}
+                    className={`rounded-md px-3 py-1.5 text-[10px] font-black uppercase tracking-wide transition-all ${
+                      documentView === "report"
+                        ? "bg-white text-[#4A0E17] shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Accomplishment Reports
+                  </button>
+                </div>
+              </div>
+
+              <OrganizationDocumentWorkspace
+                key={documentView}
+                documentType={
+                  documentView === "plan" ? "Activity Plan" : "Annual Report"
+                }
+                reviewRole="director"
+                canSubmit={false}
+              />
+            </div>
           )}
         </main>
       </div>

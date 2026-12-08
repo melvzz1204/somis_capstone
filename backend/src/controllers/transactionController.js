@@ -17,11 +17,13 @@ const normalizeTransaction = (body = {}) => {
     .trim()
     .toLowerCase();
   const category = String(body.category || "").trim();
+  const reference = String(body.reference || "").trim();
   const amount = Number(body.amount);
   const date = new Date(body.date);
 
   if (
     !title ||
+    !reference ||
     type !== "expense" ||
     !category ||
     !Number.isFinite(amount) ||
@@ -50,7 +52,7 @@ const normalizeTransaction = (body = {}) => {
     fundingFeeId: fundingBorrowingId ? null : fundingFeeId,
     fundingBorrowingId: fundingBorrowingId ? fundingBorrowingId : null,
     date,
-    reference: String(body.reference || "").trim(),
+    reference,
     status: "Pending",
   };
 };
@@ -109,7 +111,14 @@ const createTransaction = async (req, res) => {
     return res.status(400).json({
       success: false,
       message:
-        "Provide a title, category, amount, date, and a valid funding source.",
+        "Provide a title, reference/OR number, category, amount, date, and a valid funding source.",
+    });
+  }
+
+  if (!req.file) {
+    return res.status(400).json({
+      success: false,
+      message: "Attach the official receipt image for this expense.",
     });
   }
 
@@ -392,7 +401,7 @@ const updateExpenseTransaction = async (req, res) => {
       return res.status(400).json({
         success: false,
         message:
-          "Provide a title, category, amount, date, and a valid funding source.",
+          "Provide a title, reference/OR number, category, amount, date, and a valid funding source.",
       });
     }
 
@@ -411,6 +420,12 @@ const updateExpenseTransaction = async (req, res) => {
       return res.status(409).json({
         success: false,
         message: `Only pending expenses can be edited. This expense is already ${transaction.status.toLowerCase()}.`,
+      });
+    }
+    if (!req.file && !transaction.receiptImageUrl) {
+      return res.status(400).json({
+        success: false,
+        message: "Attach the official receipt image for this expense.",
       });
     }
 
@@ -693,6 +708,7 @@ const reviewExpenseTransaction = async (req, res) => {
 };
 
 module.exports = {
+  normalizeTransaction,
   listTransactions,
   createTransaction,
   attachExpenseReceipt,

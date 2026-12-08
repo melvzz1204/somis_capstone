@@ -704,7 +704,7 @@ function AnnouncementModal({
               value={form.title}
               onChange={onChange}
               className="field-control"
-              placeholder="e.g. Clearance issuance schedule"
+              placeholder="Clearance issuance schedule"
             />
           </div>
           <div>
@@ -827,7 +827,7 @@ function AnnouncementModal({
               value={form.actionLabel}
               onChange={onChange}
               className="field-control"
-              placeholder="e.g. View clearance form"
+              placeholder="View clearance form"
             />
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">

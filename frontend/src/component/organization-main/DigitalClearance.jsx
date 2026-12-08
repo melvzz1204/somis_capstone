@@ -131,7 +131,7 @@ function DocumentHeader({ copyLabel, isCleared, academicYear, organization }) {
         </div>
 
         {/* Center Text Information */}
-        <div className="min-w-0 text-center font-serif text-slate-950">
+        <div className="min-w-0 text-center font-sans text-slate-950">
           <p className="text-[12px] font-black leading-tight tracking-tight uppercase">
             Marinduque State University
           </p>
@@ -142,7 +142,11 @@ function DocumentHeader({ copyLabel, isCleared, academicYear, organization }) {
             Panfilo M. Manguerra Sr. Rd., Tanza, Boac, Marinduque
           </p>
           <p className="mt-0.5 text-[7.5px] font-bold leading-tight text-slate-900 uppercase">
-            {config.name} ({config.acronym})
+            {config.name}
+            {config.acronym &&
+            config.acronym.toUpperCase() !== config.name.toUpperCase()
+              ? ` (${config.acronym})`
+              : ""}
           </p>
         </div>
 
@@ -157,7 +161,7 @@ function DocumentHeader({ copyLabel, isCleared, academicYear, organization }) {
       </div>
 
       {/* Title Banner */}
-      <div className="relative mt-3 border-y-2 border-[#4A0E17] py-2 text-center font-serif">
+      <div className="relative mt-3 border-y-2 border-[#4A0E17] py-2 text-center font-sans">
         {copyLabel && (
           <span className="absolute right-0 top-1/2 -translate-y-1/2 text-[7px] font-bold uppercase text-slate-500 pr-1">
             {copyLabel}
@@ -190,7 +194,7 @@ function StudentInformation({ profile, membership }) {
     profile?.contactNumber || membership?.contactNumber || "Not recorded";
 
   return (
-    <section className="mt-[2mm] font-serif text-[10px] leading-tight text-slate-950">
+    <section className="mt-[2mm] font-sans text-[10px] leading-tight text-slate-950">
       <h3 className="border-y border-slate-400 bg-slate-100 py-0.5 text-center text-[10px] font-black">
         STUDENT INFORMATION
       </h3>
@@ -245,50 +249,70 @@ const formatAmount = (value) =>
     maximumFractionDigits: 2,
   })}`;
 
+const requirementAmount = (requirement) => {
+  if (requirement?.id === "attendance-fines") {
+    return Number(requirement.amountDue) || 0;
+  }
+  const feeAmount = Number(requirement?.fee?.amount);
+  if (Number.isFinite(feeAmount) && feeAmount > 0) return feeAmount;
+  return (requirement?.fees || []).reduce(
+    (total, fee) => total + Number(fee?.amount || 0),
+    0,
+  );
+};
+
 function RequirementList({ requirements }) {
   return (
-    <section className="mt-[2mm] font-serif text-slate-950">
+    <section className="mt-[2mm] font-sans text-slate-950">
       <h3 className="border-y border-slate-400 bg-slate-100 py-0.5 text-center text-[10px] font-black">
         DUE STATUS
       </h3>
       <div className="mx-auto mt-1 w-[88%] space-y-0.5">
-        {requirements.map((requirement) => (
-          <div
-            key={requirement.id}
-            className="grid min-h-[16px] grid-cols-[1fr_auto] items-center gap-3 text-[9px] leading-tight"
-          >
-            <span className="font-semibold">
-              {requirement.label}
-              {requirement.id === "attendance-fines" &&
-                requirement.amountDue > 0 &&
-                !requirement.isSatisfied && (
-                  <span className="ml-1 font-bold text-rose-700">
-                    ({formatAmount(requirement.amountDue)})
+        {requirements.map((requirement) => {
+          const amount = requirementAmount(requirement);
+          return (
+            <div
+              key={requirement.id}
+              className="grid min-h-[16px] grid-cols-[1fr_auto] items-center gap-3 text-[9px] leading-tight"
+            >
+              <span className="font-semibold">
+                {requirement.label}
+                {amount > 0 && requirement.status !== "Exempted" && (
+                  <span
+                    className={
+                      requirement.isSatisfied
+                        ? "ml-1 font-bold text-slate-600"
+                        : "ml-1 font-bold text-rose-700"
+                    }
+                  >
+                    ({formatAmount(amount)})
                   </span>
                 )}
-            </span>
-            <span className="flex min-w-[38mm] items-center gap-3">
-              <span className="inline-flex items-center gap-1">
-                <SelectionMark
-                  selected={requirement.status === "Paid"}
-                  shape="circle"
-                />
-                Paid
               </span>
-              {requirement.exemptible && (
+              <span className="flex min-w-[38mm] items-center gap-3">
                 <span className="inline-flex items-center gap-1">
-                  <SelectionMark selected={requirement.status === "Exempted"} />
-                  Exempted
+                  <SelectionMark
+                    selected={requirement.status === "Paid"}
+                    shape="circle"
+                  />
+                  Paid
                 </span>
-              )}
-              {!requirement.isSatisfied && (
-                <span className="ml-auto font-bold text-rose-700">
-                  {requirement.status}
-                </span>
-              )}
-            </span>
-          </div>
-        ))}
+                {requirement.status === "Exempted" ? (
+                  <span className="inline-flex items-center gap-1">
+                    <SelectionMark selected />
+                    Exempted
+                  </span>
+                ) : (
+                  requirement.status !== "Paid" && (
+                    <span className="ml-auto font-bold text-rose-700">
+                      {requirement.status}
+                    </span>
+                  )
+                )}
+              </span>
+            </div>
+          );
+        })}
       </div>
     </section>
   );
@@ -315,19 +339,28 @@ function ClearanceCopy({
       />
       <StudentInformation profile={profile} membership={membership} />
       <p
-        className={`mt-[2mm] border-l-[3px] px-[2mm] py-[1mm] font-serif text-[8px] leading-snug ${
+        className={`mt-[2mm] border-l-[3px] px-[2mm] py-[1mm] font-sans text-[8px] leading-snug ${
           isCleared
             ? "border-emerald-700 bg-emerald-50 text-slate-800"
-            : "border-rose-700 bg-rose-50 text-rose-900"
+            : "border-slate-500 bg-slate-50 text-slate-800"
         }`}
       >
         {isCleared
           ? `This is to certify that the above-mentioned student has complied with the organization fees and fines for the academic year ${academicYear}.`
-          : `This preview is not a clearance certification. The student still has incomplete or unverified requirements for the academic year ${academicYear}.`}
+          : requirements.length > 0
+            ? `Clearance is still in progress for the academic year ${academicYear}. Some requirements remain unpaid or unverified. This preview is not a clearance certification.`
+            : `No clearance dues are recorded for the academic year ${academicYear}. This preview is not a clearance certification.`}
       </p>
-      <RequirementList requirements={requirements} />
 
-      <section className="mt-[2mm] font-serif text-slate-950">
+      {requirements.length > 0 && (
+        <RequirementList requirements={requirements} />
+      )}
+
+      <section
+        className={`font-sans text-slate-950 ${
+          requirements.length > 0 ? "mt-[6mm]" : "mt-[2mm]"
+        }`}
+      >
         <p className="text-[9px] font-black">ATTESTED BY:</p>
         <div className="mt-[2mm] grid grid-cols-2 gap-[10mm] px-[10mm]">
           <SignatureLine
@@ -379,9 +412,10 @@ function ScreenStatus({
   );
 
   let icon = <ShieldAlert className="h-5 w-5" aria-hidden="true" />;
-  let title = "Clearance not yet available";
-  let description = `${satisfiedCount} of ${totalCount} requirements completed.`;
-  let tone = "border-amber-300 bg-amber-50 text-amber-950";
+  let title = "Due status not yet available";
+  let description =
+    "No dues collection has been marked as a clearance requirement for this academic year yet.";
+  let tone = "border-slate-300 bg-slate-50 text-slate-800";
 
   if (isLoading) {
     icon = <Clock3 className="h-5 w-5" aria-hidden="true" />;
@@ -403,6 +437,10 @@ function ScreenStatus({
     title = `Cleared for S.Y. ${academicYear}`;
     description = `All ${requirements.length} ${getOrganizationClearanceConfig(organization).acronym} requirements are verified or exempted.`;
     tone = "border-emerald-300 bg-emerald-50 text-emerald-950";
+  } else if (totalCount > 0) {
+    title = "Clearance in progress";
+    description = `${satisfiedCount} of ${totalCount} requirements completed.`;
+    tone = "border-amber-300 bg-amber-50 text-amber-950";
   }
 
   return (
@@ -425,7 +463,7 @@ function ScreenStatus({
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
-            {!isCleared && isCicsso && onReviewFees && (
+            {!isCleared && isCicsso && totalCount > 0 && onReviewFees && (
               <button
                 type="button"
                 onClick={onReviewFees}
@@ -473,15 +511,19 @@ function ScreenStatus({
           </span>
         </div>
         <span className="font-semibold">
-          {satisfiedCount}/{totalCount} complete
+          {totalCount > 0
+            ? `${satisfiedCount}/${totalCount} complete`
+            : "Due status pending"}
         </span>
       </div>
-      <div className="h-1.5 overflow-hidden bg-slate-200" aria-hidden="true">
-        <div
-          className="h-full bg-emerald-700 transition-[width]"
-          style={{ width: `${(satisfiedCount / totalCount) * 100}%` }}
-        />
-      </div>
+      {totalCount > 0 && (
+        <div className="h-1.5 overflow-hidden bg-slate-200" aria-hidden="true">
+          <div
+            className="h-full bg-emerald-700 transition-[width]"
+            style={{ width: `${(satisfiedCount / totalCount) * 100}%` }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -541,6 +583,30 @@ export default function DigitalClearance({
   const paperWidthPx = (210 / 25.4) * 96;
   const paperHeightPx = (297 / 25.4) * 96;
 
+  const waitForPaperAssets = async (element) => {
+    const images = Array.from(element.querySelectorAll("img"));
+    await Promise.all(
+      images.map(
+        (image) =>
+          new Promise((resolve) => {
+            if (image.complete) {
+              resolve();
+              return;
+            }
+            image.addEventListener("load", resolve, { once: true });
+            image.addEventListener("error", resolve, { once: true });
+          }),
+      ),
+    );
+    if (document.fonts?.ready) {
+      try {
+        await document.fonts.ready;
+      } catch {
+        // Font readiness is best effort.
+      }
+    }
+  };
+
   const handleDownloadPdf = async () => {
     const paper = paperRef.current;
     if (!paper || !isCicsso || isLoading || isDownloading) return;
@@ -553,9 +619,18 @@ export default function DigitalClearance({
         import("jspdf"),
       ]);
       paper.classList.add("clearance-pdf-capture");
+      await waitForPaperAssets(paper);
+
+      // A4 at ~300 DPI keeps the 8-10px certificate text crisp in print.
+      const previewWidth = paper.offsetWidth || paperWidthPx;
+      const targetScale = Math.max(
+        2.5,
+        ((210 / 25.4) * 300) / previewWidth,
+      );
+
       const canvas = await html2canvas(paper, {
         backgroundColor: "#fffefb",
-        scale: 2,
+        scale: targetScale,
         useCORS: true,
         logging: false,
         width: paperWidthPx,
@@ -567,9 +642,10 @@ export default function DigitalClearance({
         unit: "mm",
         format: "a4",
       });
+      // PNG avoids the JPEG ringing that made the small text look blurred.
       pdf.addImage(
-        canvas.toDataURL("image/jpeg", 0.96),
-        "JPEG",
+        canvas.toDataURL("image/png"),
+        "PNG",
         0,
         0,
         210,
@@ -635,6 +711,8 @@ export default function DigitalClearance({
             style={{
               transform: `scale(${previewScale})`,
               "--clearance-preview-scale": previewScale,
+              letterSpacing: "normal",
+              wordSpacing: "normal",
             }}
             aria-label={`${getOrganizationClearanceConfig(organization).title} document preview`}
           >
@@ -656,7 +734,7 @@ export default function DigitalClearance({
               aria-hidden="true"
             >
               <div className="w-full border-t border-dashed border-slate-500" />
-              <span className="absolute left-0 bg-[#fffefb] pr-2 font-serif text-[8px] font-bold uppercase text-slate-500">
+              <span className="absolute left-0 bg-[#fffefb] pr-2 font-sans text-[8px] font-bold uppercase text-slate-500">
                 Cut along line
               </span>
             </div>

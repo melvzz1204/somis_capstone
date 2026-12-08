@@ -18,6 +18,7 @@ const {
 } = require("../controllers/organizationDocumentController");
 const { protect, authorize } = require("../middleware/authMiddileware");
 const sendOrgInviteEmail = require("../util/sendEmail");
+const { normalizeSection } = require("../util/academicSection");
 const upload = require("../middleware/upload");
 const {
   getEffectiveClassRoster,
@@ -492,7 +493,11 @@ router.post(
         birthDate: parseBirthday(req.body[`${prefix}Birthday`]),
       });
 
-      const normalizedSection = String(req.body.section || "").trim();
+      const normalizedSection = normalizeSection(
+        req.body.section,
+        String(req.body.program || "").trim(),
+        cleanPart(req.body.presidentYearLevel),
+      );
       const normalizedProgram = String(req.body.program || "").trim();
       // Class codes use the program acronym ("BS Information Technology" +
       // "BSIT 1C" → "BSIT1C"), never the full program name glued together
@@ -868,8 +873,12 @@ router.put(
         .trim()
         .toUpperCase();
       let college = String(req.body.college || "").trim();
-      const section = String(req.body.section ?? organization.section ?? "").trim();
       const program = String(req.body.program ?? organization.program ?? "").trim();
+      const section = normalizeSection(
+        req.body.section ?? organization.section ?? "",
+        program,
+        req.body.yearLevel ?? organization.yearLevel ?? "",
+      );
       const organizationType = String(
         req.body.organizationType || organization.organizationType || "parent",
       )

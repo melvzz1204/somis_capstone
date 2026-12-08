@@ -11,6 +11,35 @@ const { buildStudentProfilePayload } = require("../util/academicInfoLock");
 const {
   addMemberToActiveFeesSafe,
 } = require("../util/feeTargetSync");
+const { normalizeSection } = require("../util/academicSection");
+
+// Positions that only one officer can hold at a time. Business Manager, P.I.O,
+// Sgt. & Arms, and Muse may have several holders.
+const SINGLE_SLOT_OFFICER_ROLES = [
+  "President",
+  "Vice-President",
+  "Secretary",
+  "Treasurer",
+  "Auditor",
+  "P.I.O",
+  "Muse",
+  "Escort",
+  "Faculty Adviser",
+  "Department Dean",
+];
+
+// Account roles that open an officer dashboard. A member whose only account is
+// a student account is not yet active as an officer until an invitation is sent.
+const OFFICER_DASHBOARD_ROLES = [
+  "org_admin",
+  "secretary",
+  "treasurer",
+  "pio",
+  "adviser",
+  "dean",
+  "director",
+  "admin",
+];
 
 const cleanNamePart = (value = "") => String(value).trim().replace(/\s+/g, " ");
 
@@ -103,18 +132,20 @@ const shapeRosterMember = (member) => {
 // student profile get the flag; others default to false.
 const attachAcademicUnlockState = async (members) => {
   const emails = members
-    .filter((member) => member.role === "Member" || member.hasAccount)
     .map((member) => String(member.email || "").toLowerCase().trim())
     .filter(Boolean);
-  if (emails.length === 0) return members;
 
-  const users = await User.find({ email: { $in: emails } }).select("email");
+  const users = emails.length
+    ? await User.find({ email: { $in: emails } }).select("email role status")
+    : [];
   const userByEmail = new Map(
     users.map((user) => [String(user.email || "").toLowerCase().trim(), user]),
   );
-  const profiles = await StudentProfile.find({
-    user: { $in: users.map((user) => user._id) },
-  }).select("user academicEditUnlocked");
+  const profiles = users.length
+    ? await StudentProfile.find({
+        user: { $in: users.map((user) => user._id) },
+      }).select("user academicEditUnlocked")
+    : [];
   const profileByUser = new Map(
     profiles.map((profile) => [String(profile.user), profile]),
   );
@@ -128,6 +159,12 @@ const attachAcademicUnlockState = async (members) => {
       ...member,
       hasStudentProfile: Boolean(profile),
       academicEditUnlocked: Boolean(profile?.academicEditUnlocked),
+      // Only an officer dashboard account (created through an invitation or a
+      // direct officer account) earns the "Account Active" badge.
+      hasOfficerAccount: Boolean(
+        user && OFFICER_DASHBOARD_ROLES.includes(String(user.role || "")),
+      ),
+      accountRole: String(user?.role || ""),
     };
   });
 };
@@ -642,23 +679,58 @@ exports.getMembersByOrg = async (req, res) => {
 
         const mergedMembers = isParentView
           ? (() => {
-              const seen = new Set();
               const merged = [];
+              const indexByEmail = new Map();
+              const plainMembers = members.map((member) =>
+                member && typeof member.toObject === "function"
+                  ? member.toObject()
+                  : { ...member },
+              );
+
+              const emailKey = (member) =>
+                String(member?.email || "").trim().toLowerCase();
+
+              // A person can have both a regular Member row (created during
+              // onboarding) and an officer row (assigned by the adviser). Keep
+              // one entry and prefer the officer role so the roster does not
+              // hide the president, secretary, treasurer, or PIO.
               const addMember = (member) => {
-                const key = String(member.email || "").trim().toLowerCase();
-                if (key) {
-                  if (seen.has(key)) return;
-                  seen.add(key);
+                const key = emailKey(member);
+                if (!key) {
+                  merged.push(member);
+                  return;
                 }
-                merged.push(member);
+
+                const existingIndex = indexByEmail.get(key);
+                if (existingIndex === undefined) {
+                  indexByEmail.set(key, merged.length);
+                  merged.push(member);
+                  return;
+                }
+
+                const existing = merged[existingIndex];
+                const officer =
+                  existing.role === "Member" ? member : existing;
+                const fallback =
+                  existing.role === "Member" ? existing : member;
+                const combined = { ...fallback };
+
+                Object.entries(officer || {}).forEach(([field, value]) => {
+                  if (value !== "" && value !== null && value !== undefined) {
+                    combined[field] = value;
+                  }
+                });
+                combined.role = officer.role;
+                merged[existingIndex] = combined;
               };
-              members
+
+              plainMembers
                 .filter(
                   (member) =>
                     String(member.organization) === String(orgId),
                 )
                 .forEach(addMember);
-              members
+              plainMembers
                 .filter(
                   (member) =>
                     String(member.organization) !== String(orgId),
@@ -988,22 +1060,7 @@ exports.addMember = async (req, res) => {
 
     const avatarPath = await processAvatar(req.file);
 
-    if (["Department Dean", "President"].includes(normalizedRole)) {
-      const existingLeader = await Member.findOne({
-        organization: orgId,
-        role: normalizedRole,
-      });
-      if (existingLeader) {
-        return res.status(409).json({
-          message:
-            normalizedRole === "Department Dean"
-              ? "A department dean is already registered for this organization."
-              : "A president is already registered for this organization.",
-        });
-      }
-    }
-
-    const newMember = await Member.create({
+    const memberFields = {
       idNumber: isFacultySignatory ? "" : idNumber || "",
       name: displayName,
       surname: hasStructuredName ? cleanNamePart(surname) : "",
@@ -1020,8 +1077,68 @@ exports.addMember = async (req, res) => {
           : null,
       year: isFacultySignatory ? "" : year || "",
       program: isFacultySignatory ? "" : program || "",
-      section: isFacultySignatory ? "" : section || "",
+      section: isFacultySignatory
+        ? ""
+        : normalizeSection(section, program, year),
       role: normalizedRole,
+    };
+
+    const normalizedEmail = String(email).toLowerCase().trim();
+    const existingRow = await Member.findOne({
+      organization: orgId,
+      email: normalizedEmail,
+    });
+
+    // Positions that only one officer can hold at a time.
+    if (SINGLE_SLOT_OFFICER_ROLES.includes(normalizedRole)) {
+      const occupied = await Member.findOne({
+        organization: orgId,
+        role: normalizedRole,
+        ...(existingRow ? { _id: { $ne: existingRow._id } } : {}),
+      }).select("name");
+      if (occupied) {
+        return res.status(409).json({
+          message: `${normalizedRole} is already assigned to ${occupied.name || "another officer"}.`,
+        });
+      }
+    }
+
+    if (existingRow) {
+      // A student can already be a regular member when the adviser assigns a
+      // position. Promote that row instead of creating a second record for the
+      // same person.
+      if (existingRow.role === "Member" && normalizedRole !== "Member") {
+        Object.assign(existingRow, memberFields, {
+          email: normalizedEmail,
+          avatar: avatarPath || existingRow.avatar,
+        });
+        await existingRow.save();
+
+        if (normalizedRole === "Faculty Adviser") {
+          await syncOrganizationAdviser(orgId);
+        }
+        if (normalizedRole === "President") {
+          await Organization.findByIdAndUpdate(orgId, {
+            president: existingRow.name,
+          });
+        }
+
+        invalidateRosterCache(orgId);
+        await addMemberToActiveFeesSafe(existingRow);
+        return res.status(200).json({
+          message: `${existingRow.name} was promoted to ${normalizedRole}.`,
+          member: shapeRosterMember(existingRow),
+        });
+      }
+
+      return res.status(409).json({
+        message: `This person is already listed as ${existingRow.role}. Edit that record instead.`,
+      });
+    }
+
+    const newMember = await Member.create({
+      ...memberFields,
+      email: normalizedEmail,
       avatar: avatarPath,
       organization: orgId,
     });
@@ -1200,7 +1317,13 @@ exports.updateMember = async (req, res) => {
       member.birthday = birthday ? new Date(birthday) : null;
     if (year !== undefined) member.year = year;
     if (program !== undefined) member.program = program;
-    if (section !== undefined) member.section = section;
+    if (section !== undefined) {
+      member.section = normalizeSection(
+        section,
+        program !== undefined ? program : member.program,
+        year !== undefined ? year : member.year,
+      );
+    }
     if (role && !isPresident) {
       const normalizedRole = String(role).trim();
       if (
@@ -1434,9 +1557,20 @@ exports.sendMemberInvite = async (req, res) => {
     } else {
       user.setupToken = setupToken;
       user.setupTokenExpires = setupTokenExpires;
+      // A student who is appointed as an officer keeps their student account
+      // until the invitation upgrades it to the officer dashboard role.
+      if (String(user.role || "").trim() === "student") {
+        user.role = assignedRole;
+      }
+      if (!user.organization) {
+        user.organization = member.organization;
+      }
     }
 
     await user.save();
+
+    member.hasAccount = true;
+    await member.save();
 
     // 4. Construct activation link using the configured production frontend URL.
     const setupUrl = createSetupUrl(setupToken);

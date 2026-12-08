@@ -752,7 +752,7 @@ export default function ClassCollectionWorkspace() {
                               cashReceiptNumber: event.target.value,
                             })
                           }
-                          placeholder="e.g. 00123"
+                          placeholder="00123"
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17]"
                         />
                       </label>
@@ -765,7 +765,7 @@ export default function ClassCollectionWorkspace() {
                               cashNotes: event.target.value,
                             })
                           }
-                          placeholder="e.g. paid in class"
+                          placeholder="paid in class"
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#4A0E17]"
                         />
                       </label>

@@ -268,7 +268,7 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
 
   return (
     <section className="space-y-4" aria-labelledby="payment-audit-heading">
-      <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-100 pb-4">
         <div>
           <h3
             id="payment-audit-heading"
@@ -330,7 +330,7 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
 
           {/* Status Filter Toggle */}
           <div
-            className="inline-flex w-full border border-slate-200 bg-slate-50 p-1 sm:w-auto"
+            className="inline-flex w-auto flex-row border border-slate-200 bg-slate-50 p-1"
             role="group"
             aria-label="Payment status filter"
           >
@@ -355,7 +355,7 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
                     setStatusFilter(filter);
                     setPage(1);
                   }}
-                  className={`flex-1 px-3 py-1.5 text-[10px] font-bold uppercase transition-colors sm:flex-none ${
+                  className={`whitespace-nowrap px-3 py-1.5 text-[10px] font-bold uppercase transition-colors ${
                     statusFilter === filter
                       ? "bg-white text-[#4A0E17] shadow-sm"
                       : "text-slate-500 hover:text-slate-800"
@@ -392,13 +392,13 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
         <table className="w-full table-fixed text-left text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 text-[10px] font-bold uppercase text-slate-500 shadow-xs">
             <tr>
-              <th className="px-4 py-3 w-[18%]">Student</th>
-              <th className="px-4 py-3 w-[24%]">Payment details</th>
+              <th className="px-4 py-3 w-[16%]">Student</th>
+              <th className="px-4 py-3 w-[22%]">Payment details</th>
               <th className="px-4 py-3 w-[10%]">Amount</th>
               <th className="px-4 py-3 w-[10%]">Status</th>
-              <th className="px-4 py-3 w-[12%]">Method</th>
+              <th className="px-4 py-3 w-[10%]">Method</th>
               <th className="px-4 py-3 w-[12%]">Verified date</th>
-              <th className="px-4 py-3 w-[14%] text-center">Action</th>
+              <th className="px-4 py-3 w-[20%] text-center">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
@@ -502,15 +502,16 @@ export default function TreasurerPaymentAudit({ academicPeriodKey = "" }) {
                       {formatVerifiedParts(payment.verifiedAt).time}
                     </p>
                   </td>
-                  <td className="px-4 py-3 w-[14%]">
-                    <div className="flex flex-nowrap items-center justify-center gap-1.5">
+                  <td className="px-4 py-3 w-[20%]">
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => openReceipt(payment)}
-                        className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[10px] font-black text-slate-700 hover:bg-slate-50"
+                        aria-label="View receipt"
+                        title="View receipt"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                       >
-                        <Eye className="h-3 w-3" aria-hidden="true" />
-                        View receipt
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                       {payment.status === "PENDING_MANUAL_REVIEW" && (
                         <>

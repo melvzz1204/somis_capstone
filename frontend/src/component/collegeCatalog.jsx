@@ -189,7 +189,7 @@ export default function CollegeCatalog() {
           <input
             required
             maxLength={20}
-            placeholder="e.g. CICS"
+            placeholder="CICS"
             value={newCollege.code}
             onChange={(event) =>
               setNewCollege((current) => ({
@@ -207,7 +207,7 @@ export default function CollegeCatalog() {
           <input
             required
             maxLength={200}
-            placeholder="e.g. College of Information and Computing Sciences"
+            placeholder="College of Information and Computing Sciences"
             value={newCollege.name}
             onChange={(event) =>
               setNewCollege((current) => ({

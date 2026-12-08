@@ -3,6 +3,7 @@ const {
   createResolution,
   getResolutions,
   getResolution,
+  getNextResolutionNumber,
   updateResolution,
   submitResolution,
   resubmitResolution,
@@ -34,6 +35,13 @@ router
     resolutionAttachmentFields,
     createResolution,
   );
+
+router.get(
+  "/next-number",
+  protect,
+  authorize("secretary"),
+  getNextResolutionNumber,
+);
 
 router.get(
   "/president-signature",

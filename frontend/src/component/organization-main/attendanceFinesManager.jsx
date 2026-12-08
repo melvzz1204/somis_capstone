@@ -141,7 +141,7 @@ export default function AttendanceFinesManager({ canExempt = true }) {
       title: "Exempt attendance fine?",
       message: `Mark the ${formatAmount(fine.amount)} fine for ${fineStudentName(
         fine,
-      )} as exempted? This will satisfy the attendance fine requirement in clearance.`,
+      )} as exempted? This will mark the fine as settled.`,
       confirmLabel: "Exempt",
       tone: "warning",
       prompt: {

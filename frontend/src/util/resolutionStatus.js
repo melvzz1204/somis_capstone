@@ -211,6 +211,14 @@ const REJECTION_REASONS = [
   "Needs signature",
 ];
 
+// The reason dropdown writes straight into the remarks field, so a known preset
+// shows itself while any custom entry is treated as "Others".
+const getRejectionReasonValue = (remarks) => {
+  const value = String(remarks || "").trim();
+  if (!value) return "";
+  return REJECTION_REASONS.includes(value) ? value : "Others";
+};
+
 const getStatusClass = (status) =>
   STATUS_CLASSES[status] || "border-slate-200 bg-slate-50 text-slate-700";
 
@@ -238,5 +246,6 @@ export {
   toBorrowedFromType,
   getRejectionReview,
   REJECTION_REASONS,
+  getRejectionReasonValue,
   getStatusClass,
 };

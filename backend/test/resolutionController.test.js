@@ -11,6 +11,8 @@ const {
   validateDuesPlan,
   formatResubmissionNumber,
   stripResubmissionSuffix,
+  resolvePlanLink,
+  resolvePlanLinkFromMeeting,
 } = require("../src/controllers/resolutionController");
 
 test("REVIEW_RULES defines the president, adviser, dean, director, and OVPSAS stages", () => {
@@ -185,6 +187,26 @@ test("buildActivityProposal defaults to an activity proposal", () => {
   const proposal = buildActivityProposal({});
   assert.equal(proposal.proposalType, "activity");
   assert.equal(proposal.duesCollectionTargetYearLevel, "All");
+});
+
+test("buildActivityProposal composes the audience label from the columns", () => {
+  const proposal = buildActivityProposal({
+    targetProgram: " BSIT ",
+    targetYearLevel: "1st Year",
+    targetSection: "BSIT 1-A",
+  });
+
+  assert.equal(proposal.targetProgram, "BSIT");
+  assert.equal(proposal.targetAudience, "BSIT 1st Year - BSIT 1-A");
+});
+
+test("buildActivityProposal keeps an explicit legacy audience label", () => {
+  const proposal = buildActivityProposal({
+    targetAudience: "Org Members Only",
+    targetProgram: "",
+  });
+
+  assert.equal(proposal.targetAudience, "Org Members Only");
 });
 
 test("buildActivityProposal normalizes a borrowed funding source", () => {
@@ -368,6 +390,76 @@ test("validateDuesPlan requires a complete plan", () => {
   assert.equal(validateDuesPlan({ requiresFeeCollection: false }), "");
 });
 
+test("a collection-only resolution requires a reason", () => {
+  const base = {
+    requiresFeeCollection: true,
+    proposalType: "collection",
+    duesCollectionTitle: "CICSSO Fee",
+    duesCollectionCategory: "Organization Operations",
+    duesCollectionAmount: 100,
+  };
+
+  assert.equal(
+    validateDuesPlan(base),
+    "Select a reason for the collection.",
+  );
+  assert.equal(
+    validateDuesPlan({ ...base, duesCollectionReason: "Others" }),
+    "Specify the reason when Others is selected.",
+  );
+  assert.equal(
+    validateDuesPlan({
+      ...base,
+      duesCollectionReason: "Others",
+      duesCollectionReasonOther: "Fine collection",
+    }),
+    "",
+  );
+  assert.equal(
+    validateDuesPlan({ ...base, duesCollectionReason: "Project Funding" }),
+    "",
+  );
+});
+
+test("an activity with a collection does not need a reason", () => {
+  assert.equal(
+    validateDuesPlan({
+      requiresFeeCollection: true,
+      proposalType: "activity",
+      duesCollectionTitle: "Intrams 2026",
+      duesCollectionCategory: "intrams_fee",
+      duesCollectionAmount: 100,
+    }),
+    "",
+  );
+});
+
+test("buildActivityProposal keeps the reason for a collection-only filing", () => {
+  const proposal = buildActivityProposal({
+    proposalType: "collection",
+    requiresFeeCollection: true,
+    duesCollectionTitle: "CICSSO Fee",
+    duesCollectionCategory: "Organization Operations",
+    duesCollectionAmount: 100,
+    duesCollectionReason: "  Others ",
+    duesCollectionReasonOther: "  Fine collection  ",
+  });
+
+  assert.equal(proposal.duesCollectionReason, "Others");
+  assert.equal(proposal.duesCollectionReasonOther, "Fine collection");
+});
+
+test("buildActivityProposal clears the reason for an activity", () => {
+  const proposal = buildActivityProposal({
+    proposalType: "activity",
+    duesCollectionReason: "Project Funding",
+    duesCollectionReasonOther: "Legacy",
+  });
+
+  assert.equal(proposal.duesCollectionReason, "");
+  assert.equal(proposal.duesCollectionReasonOther, "");
+});
+
 test("buildActivityProposal keeps the dues-linked marker", () => {
   const proposal = buildActivityProposal({
     fundSources: [
@@ -406,4 +498,139 @@ test("stripResubmissionSuffix recovers the base number", () => {
   assert.equal(stripResubmissionSuffix("RES-2026-005-re2"), "RES-2026-005");
   assert.equal(stripResubmissionSuffix("RES-2026-005"), "RES-2026-005");
   assert.equal(stripResubmissionSuffix(""), "");
+});
+
+test("resolvePlanLink validates the approved plan and snapshots the project", () => {
+  const plan = {
+    _id: "plan-1",
+    plan: {
+      projects: [
+        {
+          _id: "project-1",
+          programService: "Teacher's Day",
+          title: "Teacher's Day celebration",
+          budgetAmount: 15000,
+        },
+      ],
+    },
+  };
+
+  assert.deepEqual(
+    resolvePlanLink(
+      { document: "plan-1", projectId: "project-1" },
+      plan,
+      "2026-2027",
+    ),
+    {
+      data: {
+        document: "plan-1",
+        projectId: "project-1",
+        programService: "Teacher's Day",
+        projectTitle: "Teacher's Day celebration",
+        academicYear: "2026-2027",
+      },
+    },
+  );
+
+  assert.match(
+    resolvePlanLink(
+      { document: "plan-1", projectId: "missing" },
+      plan,
+      "2026-2027",
+    ).error,
+    /not found/i,
+  );
+  assert.match(
+    resolvePlanLink(
+      { document: "other", projectId: "project-1" },
+      plan,
+      "2026-2027",
+    ).error,
+    /does not belong/i,
+  );
+  assert.match(
+    resolvePlanLink(
+      { document: "plan-1", projectId: "project-1" },
+      null,
+      "2026-2027",
+    ).error,
+    /approved Organization Plan is required/i,
+  );
+  assert.deepEqual(resolvePlanLink(null, plan, "2026-2027"), {
+    data: {
+      document: null,
+      projectId: null,
+      programService: "",
+      projectTitle: "",
+      academicYear: "",
+    },
+  });
+});
+
+test("a resolution inherits the plan project already chosen by its meeting", () => {
+  const plan = {
+    _id: "plan-1",
+    plan: {
+      projects: [
+        { _id: "project-1", programService: "Leadership", title: "Training" },
+      ],
+    },
+  };
+  const meeting = {
+    plan: {
+      document: "plan-1",
+      projectId: "project-9",
+      programService: "Leadership",
+      projectTitle: "Leadership training for officers",
+      academicYear: "2026-2027",
+    },
+  };
+
+  assert.deepEqual(
+    resolvePlanLinkFromMeeting(
+      meeting,
+      plan,
+      "2026-2027",
+      // A conflicting client payload is ignored in favour of the meeting.
+      { document: "plan-1", projectId: "project-1" },
+    ),
+    {
+      data: {
+        document: "plan-1",
+        projectId: "project-9",
+        programService: "Leadership",
+        projectTitle: "Leadership training for officers",
+        academicYear: "2026-2027",
+      },
+    },
+  );
+});
+
+test("a resolution without a meeting plan falls back to the manual picker", () => {
+  const plan = {
+    _id: "plan-1",
+    plan: {
+      projects: [
+        { _id: "project-1", programService: "Leadership", title: "Training" },
+      ],
+    },
+  };
+
+  assert.deepEqual(
+    resolvePlanLinkFromMeeting(
+      { plan: {} },
+      plan,
+      "2026-2027",
+      { document: "plan-1", projectId: "project-1" },
+    ),
+    {
+      data: {
+        document: "plan-1",
+        projectId: "project-1",
+        programService: "Leadership",
+        projectTitle: "Training",
+        academicYear: "2026-2027",
+      },
+    },
+  );
 });

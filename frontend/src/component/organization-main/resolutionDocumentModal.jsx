@@ -5,6 +5,7 @@ import {
   getFundSources,
   getStatusClass,
 } from "../../util/resolutionStatus";
+import { formatCollectionReason } from "../../util/collectionReasons";
 import FundSourceBreakdown from "./fundSourceBreakdown";
 
 const apiOrigin = (
@@ -24,6 +25,12 @@ const formatCurrency = (value) =>
     style: "currency",
     currency: "PHP",
   }).format(Number(value || 0));
+
+const firstLine = (value) =>
+  String(value || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)[0] || "";
 
 const signatoryStages = [
   ["presidentReview", "Organization President", "Awaiting president approval"],
@@ -239,6 +246,34 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
               )}
             </header>
 
+            <DocumentSection title="Resolution Details">
+              <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+                <Detail label="Prepared by">
+                  {resolution.createdBy?.name}
+                </Detail>
+                <Detail label="Date Prepared">
+                  {formatDateTime(resolution.createdAt)}
+                </Detail>
+                <Detail label="Date Submitted">
+                  {resolution.submittedAt
+                    ? formatDateTime(resolution.submittedAt)
+                    : "Not yet submitted"}
+                </Detail>
+                <Detail label="Academic Year">
+                  {resolution.plan?.academicYear ||
+                    resolution.plan?.document?.schoolYear ||
+                    "Not linked to a plan"}
+                </Detail>
+                <Detail label="Program / Service">
+                  {resolution.plan?.programService || "Not linked to a plan"}
+                </Detail>
+                <Detail label="Plan Project">
+                  {firstLine(resolution.plan?.projectTitle) ||
+                    "Not linked to a plan"}
+                </Detail>
+              </dl>
+            </DocumentSection>
+
             {meeting && (
               <DocumentSection title="Basis Meeting">
                 <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
@@ -302,6 +337,9 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                   <Detail label="Fee Category">
                     {proposal.duesCollectionCategoryLabel ||
                       proposal.duesCollectionCategory}
+                  </Detail>
+                  <Detail label="Reason for Collection">
+                    {formatCollectionReason(proposal) || "Not stated"}
                   </Detail>
                   <Detail label="Amount per Student">
                     {formatCurrency(proposal.duesCollectionAmount)}

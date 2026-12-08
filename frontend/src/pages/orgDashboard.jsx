@@ -10,10 +10,7 @@ import { countUniqueMembers } from "../util/memberRoster";
 import OrganizationMembers from "../component/organization-main/organizationMembers";
 import ResolutionReview from "../component/organization-main/resolutionReview";
 import MeetingManager from "../component/organization-main/meetingManager";
-import {
-  ActivityPlanIcon,
-  AnnualReportIcon,
-} from "../component/organization-main/organizationDocumentIcons";
+import { ActivityPlanIcon } from "../component/organization-main/organizationDocumentIcons";
 import OrganizationDocumentWorkspace from "../component/organization-main/organizationDocumentWorkspace";
 import AcademicPeriodSettings from "../component/organization-main/AcademicPeriodSettings";
 import SignatoryStatusCard from "../component/organization-main/signatoryStatusText";
@@ -24,7 +21,6 @@ import { useNotificationBadges } from "../util/useNotificationBadges";
 const TAB_BADGE_KEYS = {
   resolutions: "resolutions",
   dues: "dues",
-  "annual-report": "annualReport",
   "activity-plan": "activityPlan",
 };
 import DuesRejectionModal from "../component/organization-main/duesRejectionModal";
@@ -35,6 +31,7 @@ import {
   formatAcademicPeriod,
   getEffectiveAcademicPeriod,
 } from "../util/academicPeriod";
+import { formatSectionInput, normalizeSection } from "../util/academicSection";
 
 const formatDueDate = (dateString) => {
   if (!dateString) return "N/A";
@@ -1063,7 +1060,10 @@ export default function OrgDashboard() {
 
   const handleClassInput = (event) => {
     const { name, value } = event.target;
-    setClassForm((current) => ({ ...current, [name]: value }));
+    const isSectionField =
+      name === "presidentSection" || name === "treasurerSection";
+    const nextValue = isSectionField ? formatSectionInput(value) : value;
+    setClassForm((current) => ({ ...current, [name]: nextValue }));
     // A manually edited email invalidates the post-pick account notice.
     if (name === "presidentEmail" || name === "treasurerEmail") {
       const slot = name === "presidentEmail" ? "president" : "treasurer";
@@ -1082,8 +1082,16 @@ export default function OrgDashboard() {
       showToast(officerAccountNote[blockingNote].text, "error", 15000);
       return;
     }
-    const presidentSection = String(classForm.presidentSection || "").trim();
-    const treasurerSection = String(classForm.treasurerSection || "").trim();
+    const presidentSection = normalizeSection(
+      classForm.presidentSection,
+      classForm.program,
+      classForm.presidentYearLevel,
+    );
+    const treasurerSection = normalizeSection(
+      classForm.treasurerSection,
+      classForm.program,
+      classForm.treasurerYearLevel,
+    );
     const presidentCore = sectionCore(presidentSection, classForm.program);
     const treasurerCore = sectionCore(treasurerSection, classForm.program);
     if (
@@ -1299,21 +1307,6 @@ export default function OrgDashboard() {
             )}
 
             <button
-              onClick={() => selectTab("annual-report")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "annual-report"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
-              }`}
-            >
-              <AnnualReportIcon
-                className={`w-4 h-4 ${activeTab === "annual-report" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
-              />
-              <span>Accomplishment Report</span>
-              <NavCountBadge count={notificationCounts.annualReport} />
-            </button>
-
-            <button
               onClick={() => selectTab("meetings")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
                 activeTab === "meetings"
@@ -1446,13 +1439,6 @@ export default function OrgDashboard() {
                 ]
               : []),
             {
-              id: "annual-report",
-              label: "Accomplishment Report",
-              shortLabel: "Accomp. Report",
-              icon: <AnnualReportIcon />,
-              count: notificationCounts.annualReport,
-            },
-            {
               id: "meetings",
               label: "Meetings",
               icon: <CalendarEventIcon />,
@@ -1506,9 +1492,9 @@ export default function OrgDashboard() {
                   <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Clearance Standing
                   </p>
-                  <p className="text-xl font-bold text-[#8B6E10] flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-[#D4AF37]"></span>
-                    In Progress
+                  <p className="text-xl font-bold text-slate-600 flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-slate-400"></span>
+                    Not yet available
                   </p>
                 </div>
 
@@ -1870,6 +1856,11 @@ export default function OrgDashboard() {
                           >
                             {approval.label}
                           </span>
+                          {fee.requiresClearance && (
+                            <span className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-700">
+                              Clearance
+                            </span>
+                          )}
                           {approval.isRejected && approval.hasComment && (
                             <button
                               type="button"
@@ -2259,17 +2250,11 @@ export default function OrgDashboard() {
             </div>
           )}
 
-          {activeTab === "annual-report" && (
-            <OrganizationDocumentWorkspace
-              documentType="Annual Report"
-              academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
-            />
-          )}
-
           {activeTab === "activity-plan" && (
             <OrganizationDocumentWorkspace
               documentType="Activity Plan"
               reviewRole="president"
+              canSubmit={true}
               academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
             />
           )}
@@ -2492,7 +2477,7 @@ export default function OrgDashboard() {
                   <input
                     name="program"
                     required
-                    placeholder="e.g. BSIT"
+                    placeholder="BSIT"
                     value={classForm.program}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"
@@ -2510,10 +2495,10 @@ export default function OrgDashboard() {
                 </label>
                 {renderOfficerAccountNote("president")}
                 {[
-                  ["presidentSurname", "Surname", "e.g. Dela Cruz", true],
-                  ["presidentFirstName", "First Name", "e.g. Juan", true],
-                  ["presidentMiddleInitial", "M.I.", "e.g. P.", false],
-                  ["presidentSuffix", "Suffix", "e.g. Jr.", false],
+                  ["presidentSurname", "Surname", "Dela Cruz", true],
+                  ["presidentFirstName", "First Name", "Juan", true],
+                  ["presidentMiddleInitial", "M.I.", "P.", false],
+                  ["presidentSuffix", "Suffix", "Jr.", false],
                 ].map(([field, label, placeholder, required]) => (
                   <label key={field} className="block font-bold text-[#4A0E17]">
                     {label} {required && <span className="text-rose-600">*</span>}
@@ -2542,11 +2527,13 @@ export default function OrgDashboard() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block font-bold text-[#4A0E17]">
-                  ID Number <span className="text-rose-600">*</span>
+                  ID Number <span className="text-rose-600">*</span>{" "}
+                  <span className="font-normal text-slate-400">
+                    (202645874)
+                  </span>
                   <input
                     name="presidentIdNumber"
                     required
-                    placeholder="e.g. 20-12345"
                     value={classForm.presidentIdNumber}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"
@@ -2576,7 +2563,7 @@ export default function OrgDashboard() {
                   <input
                     name="presidentSection"
                     required
-                    placeholder="e.g. 3B"
+                    placeholder="1A"
                     value={classForm.presidentSection}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"
@@ -2619,10 +2606,10 @@ export default function OrgDashboard() {
                 </label>
                 {renderOfficerAccountNote("treasurer")}
                 {[
-                  ["treasurerSurname", "Surname", "e.g. Santos", true],
-                  ["treasurerFirstName", "First Name", "e.g. Maria", true],
-                  ["treasurerMiddleInitial", "M.I.", "e.g. C.", false],
-                  ["treasurerSuffix", "Suffix", "e.g. III", false],
+                  ["treasurerSurname", "Surname", "Santos", true],
+                  ["treasurerFirstName", "First Name", "Maria", true],
+                  ["treasurerMiddleInitial", "M.I.", "C.", false],
+                  ["treasurerSuffix", "Suffix", "III", false],
                 ].map(([field, label, placeholder, required]) => (
                   <label key={field} className="block font-bold text-[#4A0E17]">
                     {label} {required && <span className="text-rose-600">*</span>}
@@ -2651,11 +2638,13 @@ export default function OrgDashboard() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block font-bold text-[#4A0E17]">
-                  ID Number <span className="text-rose-600">*</span>
+                  ID Number <span className="text-rose-600">*</span>{" "}
+                  <span className="font-normal text-slate-400">
+                    (202645874)
+                  </span>
                   <input
                     name="treasurerIdNumber"
                     required
-                    placeholder="e.g. 20-12345"
                     value={classForm.treasurerIdNumber}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"
@@ -2685,7 +2674,7 @@ export default function OrgDashboard() {
                   <input
                     name="treasurerSection"
                     required
-                    placeholder="e.g. 3B"
+                    placeholder="1A"
                     value={classForm.treasurerSection}
                     onChange={handleClassInput}
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 font-normal focus:border-[#4A0E17] focus:outline-none"

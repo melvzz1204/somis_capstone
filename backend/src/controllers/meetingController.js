@@ -2,6 +2,11 @@ const mongoose = require("mongoose");
 const Meeting = require("../models/Meeting");
 const StudentProfile = require("../models/studentProfile");
 const Member = require("../models/MemberOrganization");
+const {
+  getApprovedOrganizationPlan,
+} = require("./organizationDocumentController");
+const { getCurrentAcademicPeriod } = require("../util/academicPeriod");
+const { resolvePlanLink } = require("../util/planLink");
 
 const MANAGER_ROLES = ["org_admin", "admin"];
 const AUDIENCES = ["All Members", "Officers", "Students"];
@@ -144,7 +149,8 @@ const withJoinInfo = (meetings, userId, options = {}) => {
 const populateMeeting = (query) =>
   query
     .populate("organization", "name acronym")
-    .populate("createdBy", "name role");
+    .populate("createdBy", "name role")
+    .populate("plan.document", "title status schoolYear");
 
 const parseDate = (value) => {
   if (!value) return null;
@@ -202,6 +208,40 @@ exports.createMeeting = async (req, res) => {
       });
     }
 
+    // Meetings are locked until the organization's annual plan is approved.
+    const activePeriod = await getCurrentAcademicPeriod();
+    const approvedPlan = await getApprovedOrganizationPlan(
+      organization,
+      activePeriod.academicYear,
+    );
+    if (req.user.role !== "admin" && !approvedPlan) {
+      return res.status(409).json({
+        success: false,
+        code: "ORGANIZATION_PLAN_REQUIRED",
+        message: `Submit and get the Organization Plan approved for AY ${activePeriod.academicYear} before creating meetings.`,
+      });
+    }
+
+    // One meeting covers one Program / Service from the approved plan. The
+    // snapshot is what the resolution created from this meeting will inherit.
+    const planLink = resolvePlanLink(
+      req.body?.plan,
+      approvedPlan,
+      activePeriod.academicYear,
+    );
+    if (planLink.error) {
+      return res
+        .status(400)
+        .json({ success: false, message: planLink.error });
+    }
+    if (req.user.role !== "admin" && !planLink.data.projectId) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Choose a Program / Service from the approved Organization Plan before creating a meeting.",
+      });
+    }
+
     const { title, description, startDateTime, endDateTime, venue, audience } =
       req.body || {};
     if (!AUDIENCES.includes(audience || "All Members")) {
@@ -249,6 +289,7 @@ exports.createMeeting = async (req, res) => {
       audience: audience || "All Members",
       targetYear: targetYear || "",
       targetSection,
+      plan: planLink.data,
       createdBy: req.user._id,
       // The author has seen the meeting; every other member gets notified.
       viewedBy: [req.user._id],
@@ -345,6 +386,32 @@ exports.updateMeeting = async (req, res) => {
     if (end) meeting.endDateTime = end;
     if (venue !== undefined) meeting.venue = venue;
     if (audience !== undefined) meeting.audience = audience;
+
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, "plan")) {
+      const activePeriod = await getCurrentAcademicPeriod();
+      const approvedPlan = await getApprovedOrganizationPlan(
+        organization,
+        activePeriod.academicYear,
+      );
+      const planLink = resolvePlanLink(
+        req.body.plan,
+        approvedPlan,
+        activePeriod.academicYear,
+      );
+      if (planLink.error) {
+        return res
+          .status(400)
+          .json({ success: false, message: planLink.error });
+      }
+      if (req.user.role !== "admin" && !planLink.data.projectId) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Choose a Program / Service from the approved Organization Plan for this meeting.",
+        });
+      }
+      meeting.plan = planLink.data;
+    }
 
     // An edited meeting is worth re-reading: re-notify every member except
     // the editor who just made the change.

@@ -924,7 +924,7 @@ export default function AdminDashboard() {
                           name: e.target.value,
                         }))
                       }
-                      placeholder="e.g. Juan Dela Cruz"
+                      placeholder="Juan Dela Cruz"
                       className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-[#4A0E17]"
                     />
                   </div>
@@ -1110,7 +1110,7 @@ export default function AdminDashboard() {
                   type="text"
                   name="name"
                   required
-                  placeholder="e.g. Society of Information Technology Enthusiasts"
+                  placeholder="Society of Information Technology Enthusiasts"
                   value={newOrg.name}
                   onChange={handleInputChange}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
@@ -1138,7 +1138,7 @@ export default function AdminDashboard() {
                     type="text"
                     name="acronym"
                     required
-                    placeholder="e.g. SITE"
+                    placeholder="SITE"
                     value={newOrg.acronym}
                     onChange={handleInputChange}
                     className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
@@ -1177,7 +1177,7 @@ export default function AdminDashboard() {
                     type="text"
                     name="president"
                     required
-                    placeholder="e.g. Dela Cruz"
+                    placeholder="Dela Cruz"
                     value={newOrg.president}
                     onChange={handleInputChange}
                     className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
@@ -1196,7 +1196,7 @@ export default function AdminDashboard() {
                     type="text"
                     name="adviser"
                     required
-                    placeholder="e.g. Dela Cruz"
+                    placeholder="Dela Cruz"
                     value={newOrg.adviser}
                     onChange={handleInputChange}
                     className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"

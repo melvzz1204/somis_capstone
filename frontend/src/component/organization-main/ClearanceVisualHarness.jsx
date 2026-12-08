@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import DigitalClearance from "./DigitalClearance";
 import {
   CLEARANCE_ACADEMIC_YEAR,
-  CLEARANCE_REQUIREMENTS,
 } from "../../util/clearanceStatus";
 
 const demoOrganization = {
@@ -43,13 +42,32 @@ const demoRoster = [
   { role: "Department Dean", name: "DR. PEDRO T. RAMOS" },
 ];
 
-const demoFees = CLEARANCE_REQUIREMENTS.map((requirement, index) => ({
-  _id: `clearance-fee-${index + 1}`,
-  title: requirement.label,
-  category: requirement.feeCategories[0],
-  academicYear: CLEARANCE_ACADEMIC_YEAR,
-  applicableToStudent: true,
-}));
+const demoFees = [
+  {
+    _id: "clearance-fee-1",
+    title: "Membership Fee",
+    category: "membership_fee",
+    academicYear: CLEARANCE_ACADEMIC_YEAR,
+    requiresClearance: true,
+    applicableToStudent: true,
+  },
+  {
+    _id: "clearance-fee-2",
+    title: "Organization Week",
+    category: "organization_week_fee",
+    academicYear: CLEARANCE_ACADEMIC_YEAR,
+    requiresClearance: true,
+    applicableToStudent: true,
+  },
+  {
+    _id: "clearance-fee-3",
+    title: "Community Outreach",
+    category: "project_funding",
+    academicYear: CLEARANCE_ACADEMIC_YEAR,
+    requiresClearance: true,
+    applicableToStudent: true,
+  },
+];
 
 const demoPayments = demoFees.map((fee) => ({
   _id: `payment-${fee._id}`,

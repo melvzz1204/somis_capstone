@@ -20,22 +20,70 @@ export function getProgramAcronym(programName = "") {
     .toUpperCase();
 }
 
+const getYearNumber = (value = "") =>
+  YEAR_LEVEL_NUMBER[value] || String(value).match(/\d+/)?.[0] || "";
+
+// Canonical section format used across SOMIS: BSIT-1A. The program acronym and
+// year level are known from the form, so any typed shape is normalized to it.
+export function normalizeSection(section = "", programName = "", yearLevel = "") {
+  const raw = String(section ?? "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .replace(/^SECTION\s+/, "")
+    .trim();
+  if (!raw) return "";
+
+  const acronym =
+    getProgramAcronym(programName) || (raw.match(/^[A-Z]{2,}/)?.[0] || "");
+  // Keep the year already written in the section. The year level is only a
+  // fallback for entries such as "A" that do not carry a year.
+  const year = raw.match(/([1-5])/)?.[1] || getYearNumber(yearLevel);
+
+  const trailingLetter = raw.match(/([A-Z])\s*$/)?.[1] || "";
+  const hasSectionLetter =
+    Boolean(trailingLetter) &&
+    !(acronym && raw.replace(/\s+/g, "") === acronym);
+
+  const prefix = acronym && year ? `${acronym}-${year}` : "";
+  if (prefix) {
+    return hasSectionLetter ? `${prefix}${trailingLetter}` : prefix;
+  }
+  if (hasSectionLetter) return trailingLetter;
+
+  return raw
+    .replace(/\s*-\s*/g, "-")
+    .replace(/\s+/g, "");
+}
+
+// Live formatter for the section input. It cleans the text as the user types
+// without requiring the program or year level to be known yet.
+export function formatSectionInput(value = "") {
+  let text = String(value ?? "")
+    .toUpperCase()
+    .replace(/\s*-\s*/g, "-")
+    .replace(/\s+/g, "");
+
+  if (/^[A-Z]{2,}\d/.test(text)) {
+    text = text.replace(/^([A-Z]+)(\d)/, "$1-$2");
+  }
+
+  return text;
+}
+
 export function getSectionPrefix(programName = "", yearLevel = "") {
   const acronym = getProgramAcronym(programName);
-  const yearNumber =
-    YEAR_LEVEL_NUMBER[yearLevel] || String(yearLevel).match(/\d+/)?.[0] || "";
-  return acronym && yearNumber ? `${acronym} - ${yearNumber}` : "";
+  const yearNumber = getYearNumber(yearLevel);
+  return acronym && yearNumber ? `${acronym}-${yearNumber}` : "";
 }
 
 export function applySectionPrefix(section = "", prefix = "") {
-  const currentSection = String(section).trim();
-  if (!prefix) return currentSection;
-  if (currentSection === prefix || currentSection.startsWith(`${prefix} `)) {
-    return currentSection;
-  }
+  const normalized = normalizeSection(section);
+  if (!prefix) return normalized;
 
-  const existingSuffix = currentSection
-    .replace(/^[A-Z0-9]+\s*-\s*\d+\s*/i, "")
-    .trim();
-  return existingSuffix ? `${prefix}${existingSuffix}` : prefix;
+  const letter = normalized.match(/([A-Z])$/)?.[1] || "";
+  return letter ? `${prefix}${letter}` : prefix;
+}
+
+export function formatSection(section = "", programName = "", yearLevel = "") {
+  return normalizeSection(section, programName, yearLevel) || String(section || "").trim();
 }

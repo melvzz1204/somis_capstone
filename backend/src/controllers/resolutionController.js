@@ -8,6 +8,22 @@ const Organization = require("../models/OrganizationModels");
 const Fee = require("../models/Fee");
 const Payment = require("../models/Payment");
 const { markNotificationSeen } = require("./notificationController");
+const {
+  getApprovedOrganizationPlan,
+} = require("./organizationDocumentController");
+const { getCurrentAcademicPeriod } = require("../util/academicPeriod");
+const {
+  parseJsonObject,
+  resolvePlanLink,
+  resolvePlanLinkFromMeeting,
+} = require("../util/planLink");
+const {
+  normalizeOrganizationAcronym,
+  getResolutionSeriesYear,
+  formatResolutionNumber,
+  extractResolutionSequence,
+} = require("../util/resolutionNumber");
+const { composeAudienceLabel } = require("../util/audienceLabel");
 
 const markResolutionSeen = (userId) =>
   markNotificationSeen(userId, ["resolutions"]).catch(() => {});
@@ -114,6 +130,9 @@ const PROPOSAL_FIELDS = [
   "targetVenueOther",
   "expectedAttendees",
   "targetAudience",
+  "targetProgram",
+  "targetYearLevel",
+  "targetSection",
   "totalBudgetAllocation",
   "fundSources",
   "sourceOfFunds",
@@ -125,6 +144,8 @@ const PROPOSAL_FIELDS = [
   "duesCollectionAmount",
   "proposalType",
   "duesCollectionTargetYearLevel",
+  "duesCollectionReason",
+  "duesCollectionReasonOther",
 ];
 
 const removeFiles = (attachments = []) => {
@@ -164,17 +185,6 @@ const parseJsonArray = (value) => {
   }
 };
 
-const parseJsonObject = (value) => {
-  if (value && typeof value === "object") return value;
-  if (!value) return {};
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch (_error) {
-    return {};
-  }
-};
-
 const parseRetainedAttachmentIds = (value) => {
   if (!value) return null;
   try {
@@ -195,7 +205,69 @@ const stripResubmissionSuffix = (value) =>
     .trim()
     .replace(/-RE\d+$/i, "");
 
+const RESOLUTION_NUMBER_ATTEMPTS = 5;
+
+// Builds the next ORG-RES-YYYY-NNN number for the organization and academic
+// year. Each retry re-reads the highest issued sequence so parallel drafts
+// cannot collide on the unique index.
+const buildNextResolutionNumber = async (orgId, academicYear) => {
+  const seriesYear = getResolutionSeriesYear(academicYear);
+  const [organization, issued] = await Promise.all([
+    Organization.findById(orgId).select("acronym name").lean(),
+    Resolution.find({ org: orgId, seriesYear })
+      .select("resolutionNumber")
+      .lean(),
+  ]);
+  const highest = (issued || []).reduce(
+    (max, item) =>
+      Math.max(max, extractResolutionSequence(item.resolutionNumber)),
+    0,
+  );
+  return {
+    seriesYear,
+    resolutionNumber: formatResolutionNumber({
+      acronym: normalizeOrganizationAcronym(
+        organization?.acronym || organization?.name,
+      ),
+      seriesYear,
+      sequence: highest + 1,
+    }),
+  };
+};
+
 const roundMoney = (value) => Math.round(value * 100) / 100;
+
+// Read-only preview of the next number, shown in the create form before the
+// draft is saved. It does not reserve a sequence; create still assigns the
+// authoritative number.
+const getNextResolutionNumber = async (req, res) => {
+  try {
+    if (!req.user.organization) {
+      return res.status(400).json({
+        success: false,
+        message: "Organization context is required.",
+      });
+    }
+
+    const activePeriod = await getCurrentAcademicPeriod();
+    const { seriesYear, resolutionNumber } =
+      await buildNextResolutionNumber(
+        req.user.organization,
+        activePeriod.academicYear,
+      );
+
+    return res.json({
+      success: true,
+      data: { seriesYear, resolutionNumber },
+    });
+  } catch (error) {
+    console.error("Error previewing resolution number:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Could not generate a resolution number.",
+    });
+  }
+};
 
 const FUND_SOURCE_BASES = ["Collected", "Expected", "Manual", "Borrowed"];
 const FUND_SOURCE_TYPES = ["Dues", "Rate", "Manual", "Borrowed"];
@@ -349,6 +421,27 @@ const buildActivityProposal = (raw = {}, attachments = []) => {
     if (raw[field] !== undefined) proposal[field] = raw[field];
   });
 
+  // Trim the three audience columns, then derive the readable label when a
+  // client only sent the columns. An explicit targetAudience wins so records
+  // saved by the old form keep their original wording.
+  ["targetProgram", "targetYearLevel", "targetSection"].forEach((field) => {
+    if (proposal[field] !== undefined) {
+      proposal[field] = String(proposal[field] ?? "").trim();
+    }
+  });
+  const hasAudienceColumns = [
+    "targetProgram",
+    "targetYearLevel",
+    "targetSection",
+  ].some((field) => String(proposal[field] ?? "").trim());
+  if (hasAudienceColumns && !String(proposal.targetAudience ?? "").trim()) {
+    proposal.targetAudience = composeAudienceLabel({
+      program: proposal.targetProgram,
+      year: proposal.targetYearLevel,
+      section: proposal.targetSection,
+    });
+  }
+
   if (proposal.expectedAttendees !== undefined) {
     const count = Number(proposal.expectedAttendees);
     proposal.expectedAttendees = Number.isFinite(count)
@@ -485,6 +578,24 @@ const buildActivityProposal = (raw = {}, attachments = []) => {
     proposal.duesCollectionAmount = 0;
   }
 
+  // The reason only applies to a collection-only resolution, which holds no
+  // activity. Switching back to an activity clears it.
+  if (proposal.proposalType === "collection") {
+    proposal.duesCollectionReason = String(
+      proposal.duesCollectionReason || "",
+    )
+      .trim()
+      .slice(0, 100);
+    proposal.duesCollectionReasonOther = String(
+      proposal.duesCollectionReasonOther || "",
+    )
+      .trim()
+      .slice(0, 150);
+  } else {
+    proposal.duesCollectionReason = "";
+    proposal.duesCollectionReasonOther = "";
+  }
+
   proposal.attachments = attachments;
   return proposal;
 };
@@ -507,6 +618,19 @@ const validateDuesPlan = (proposal) => {
   }
   if (!(Number(proposal.duesCollectionAmount) > 0)) {
     return "Enter the dues collection amount per student.";
+  }
+  // A collection-only resolution has no activity, so it must say why the
+  // organization still needs to collect.
+  if (proposal.proposalType === "collection") {
+    if (!String(proposal.duesCollectionReason || "").trim()) {
+      return "Select a reason for the collection.";
+    }
+    if (
+      String(proposal.duesCollectionReason).toLowerCase() === "others" &&
+      !String(proposal.duesCollectionReasonOther || "").trim()
+    ) {
+      return "Specify the reason when Others is selected.";
+    }
   }
   return "";
 };
@@ -620,6 +744,20 @@ const createResolution = async (req, res) => {
         .json({ success: false, message: "Organization context is required." });
     }
 
+    const activePeriod = await getCurrentAcademicPeriod();
+    const approvedPlan = await getApprovedOrganizationPlan(
+      req.user.organization,
+      activePeriod.academicYear,
+    );
+    if (!approvedPlan) {
+      cleanupAll();
+      return res.status(409).json({
+        success: false,
+        code: "ORGANIZATION_PLAN_REQUIRED",
+        message: `The Organization Plan for AY ${activePeriod.academicYear} must be approved before creating resolutions.`,
+      });
+    }
+
     const { meeting, error, statusCode } = await findUsableMeeting(
       req.body.meeting,
       req.user.organization,
@@ -640,18 +778,65 @@ const createResolution = async (req, res) => {
       return res.status(400).json({ success: false, message: duesPlanError });
     }
 
-    const resolution = await Resolution.create({
-      org: req.user.organization,
-      meeting: meeting._id,
-      title: req.body.title,
-      subject: req.body.subject,
-      whereasClauses: parseJsonArray(req.body.whereasClauses),
-      resolvedClauses: parseJsonArray(req.body.resolvedClauses),
-      activityProposal,
-      attachments: newResolutionAttachments,
-      createdBy: req.user._id,
-      status: "Draft",
-    });
+    const planLink = resolvePlanLinkFromMeeting(
+      meeting,
+      approvedPlan,
+      activePeriod.academicYear,
+      req.body.plan,
+    );
+    if (planLink.error) {
+      cleanupAll();
+      return res.status(400).json({ success: false, message: planLink.error });
+    }
+
+    // Assign the number at draft creation so the secretary sees it right away.
+    // Retry with a freshly computed sequence if a parallel draft wins the race.
+    let resolution = null;
+    for (
+      let attempt = 0;
+      attempt < RESOLUTION_NUMBER_ATTEMPTS && !resolution;
+      attempt += 1
+    ) {
+      const { seriesYear, resolutionNumber } =
+        await buildNextResolutionNumber(
+          req.user.organization,
+          activePeriod.academicYear,
+        );
+      try {
+        resolution = await Resolution.create({
+          org: req.user.organization,
+          meeting: meeting._id,
+          seriesYear,
+          resolutionNumber,
+          baseResolutionNumber: resolutionNumber,
+          title: req.body.title,
+          subject: req.body.subject,
+          whereasClauses: parseJsonArray(req.body.whereasClauses),
+          resolvedClauses: parseJsonArray(req.body.resolvedClauses),
+          activityProposal,
+          plan: planLink.data,
+          attachments: newResolutionAttachments,
+          createdBy: req.user._id,
+          status: "Draft",
+        });
+      } catch (error) {
+        if (
+          error?.code === 11000 &&
+          attempt < RESOLUTION_NUMBER_ATTEMPTS - 1
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    if (!resolution) {
+      cleanupAll();
+      return res.status(500).json({
+        success: false,
+        message: "Could not assign a resolution number. Please try again.",
+      });
+    }
 
     await markResolutionSeen(req.user._id);
     return res.status(201).json({
@@ -873,6 +1058,8 @@ const getResolutions = async (req, res) => {
     const resolutions = await Resolution.find(query)
       .populate("org", "name acronym college")
       .populate("meeting", "title startDateTime venue audience")
+      .populate("plan.document", "title status schoolYear")
+      .populate("createdBy", "name email")
       .sort({ createdAt: -1 });
 
     const data = await enrichLegacyFundSources(resolutions);
@@ -898,7 +1085,9 @@ const getResolution = async (req, res) => {
       : { _id: req.params.id, org: req.user.organization };
     const resolution = await Resolution.findOne(filter)
       .populate("org", "name acronym college")
-      .populate("meeting", "title startDateTime endDateTime venue audience");
+      .populate("meeting", "title startDateTime endDateTime venue audience")
+      .populate("plan.document", "title status schoolYear")
+      .populate("createdBy", "name email");
 
     if (!resolution) {
       return res
@@ -1012,6 +1201,7 @@ const updateResolution = async (req, res) => {
     if (Object.prototype.hasOwnProperty.call(req.body, "resolvedClauses")) {
       resolution.resolvedClauses = parseJsonArray(req.body.resolvedClauses);
     }
+    let effectiveMeeting = null;
     if (Object.prototype.hasOwnProperty.call(req.body, "meeting")) {
       const meetingResult = await findUsableMeeting(
         req.body.meeting,
@@ -1023,6 +1213,7 @@ const updateResolution = async (req, res) => {
           .status(meetingResult.statusCode)
           .json({ success: false, message: meetingResult.error });
       }
+      effectiveMeeting = meetingResult.meeting;
       resolution.meeting = meetingResult.meeting._id;
     }
 
@@ -1042,6 +1233,33 @@ const updateResolution = async (req, res) => {
     if (duesPlanError) {
       cleanupAll();
       return res.status(400).json({ success: false, message: duesPlanError });
+    }
+
+    if (
+      effectiveMeeting ||
+      Object.prototype.hasOwnProperty.call(req.body, "plan")
+    ) {
+      const activePeriod = await getCurrentAcademicPeriod();
+      const approvedPlan = await getApprovedOrganizationPlan(
+        req.user.organization,
+        activePeriod.academicYear,
+      );
+      const meetingForPlan =
+        effectiveMeeting ||
+        (resolution.meeting
+          ? await Meeting.findById(resolution.meeting)
+          : null);
+      const planLink = resolvePlanLinkFromMeeting(
+        meetingForPlan,
+        approvedPlan,
+        activePeriod.academicYear,
+        req.body.plan,
+      );
+      if (planLink.error) {
+        cleanupAll();
+        return res.status(400).json({ success: false, message: planLink.error });
+      }
+      resolution.plan = planLink.data;
     }
 
     resolution.attachments = [
@@ -1108,7 +1326,6 @@ const submitResolution = async (req, res) => {
         .json({ success: false, message: meetingResult.error });
     }
 
-    const seriesYear = new Date().getFullYear();
     resolution.status = "Submitted";
     resolution.submittedAt = new Date();
 
@@ -1119,7 +1336,12 @@ const submitResolution = async (req, res) => {
       stripResubmissionSuffix(resolution.resolutionNumber);
     if (resolution.resubmissionOf && effectiveBase) {
       resolution.baseResolutionNumber = effectiveBase;
-      resolution.seriesYear = resolution.seriesYear || seriesYear;
+      if (!resolution.seriesYear) {
+        const academicPeriod = await getCurrentAcademicPeriod();
+        resolution.seriesYear = getResolutionSeriesYear(
+          academicPeriod.academicYear,
+        );
+      }
       resolution.resolutionNumber = formatResubmissionNumber(
         effectiveBase,
         resolution.resubmitCount || 1,
@@ -1133,27 +1355,64 @@ const submitResolution = async (req, res) => {
       });
     }
 
-    // Assign a unique per-org, per-year number, retrying once on a race.
-    let saved = null;
-    for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
-      const sequence =
-        (await Resolution.countDocuments({ org: resolution.org, seriesYear })) +
-        1 +
-        attempt;
-      resolution.seriesYear = seriesYear;
-      resolution.resolutionNumber = `RES-${seriesYear}-${String(sequence).padStart(3, "0")}`;
-      try {
-        saved = await resolution.save();
-      } catch (saveError) {
-        if (saveError.code === 11000 && attempt === 0) continue;
-        throw saveError;
+    // New drafts already carry a number from create. Older drafts without one
+    // get it here with the same duplicate-key retry.
+    if (!String(resolution.resolutionNumber || "").trim()) {
+      const academicPeriod = await getCurrentAcademicPeriod();
+      let saved = null;
+      for (
+        let attempt = 0;
+        attempt < RESOLUTION_NUMBER_ATTEMPTS && !saved;
+        attempt += 1
+      ) {
+        const { seriesYear, resolutionNumber } =
+          await buildNextResolutionNumber(
+            resolution.org,
+            academicPeriod.academicYear,
+          );
+        resolution.seriesYear = seriesYear;
+        resolution.resolutionNumber = resolutionNumber;
+        resolution.baseResolutionNumber = resolutionNumber;
+        try {
+          saved = await resolution.save();
+        } catch (saveError) {
+          if (
+            saveError?.code === 11000 &&
+            attempt < RESOLUTION_NUMBER_ATTEMPTS - 1
+          ) {
+            continue;
+          }
+          throw saveError;
+        }
       }
+
+      if (!saved) {
+        return res.status(500).json({
+          success: false,
+          message: "Could not assign a resolution number. Please try again.",
+        });
+      }
+
+      await markResolutionSeen(req.user._id);
+      return res.json({
+        success: true,
+        message: "Resolution submitted for president approval.",
+        data: saved,
+      });
     }
 
-    if (saved && !saved.baseResolutionNumber) {
-      saved.baseResolutionNumber = saved.resolutionNumber;
-      saved = await saved.save();
+    if (!resolution.seriesYear) {
+      const academicPeriod = await getCurrentAcademicPeriod();
+      resolution.seriesYear = getResolutionSeriesYear(
+        academicPeriod.academicYear,
+      );
     }
+    if (!resolution.baseResolutionNumber) {
+      resolution.baseResolutionNumber = stripResubmissionSuffix(
+        resolution.resolutionNumber,
+      );
+    }
+    const saved = await resolution.save();
 
     await markResolutionSeen(req.user._id);
     return res.json({
@@ -1500,7 +1759,7 @@ const getAdoptableResolutions = async (req, res) => {
       status: "Adopted",
     })
       .select(
-        "resolutionNumber title adoptedAt activityProposal.proposalTitle activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionCategoryLabel activityProposal.duesCollectionAmount",
+        "resolutionNumber title adoptedAt targetYearLevel activityProposal.proposalTitle activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionCategoryLabel activityProposal.duesCollectionAmount activityProposal.duesCollectionTargetYearLevel activityProposal.proposalType",
       )
       .sort({ adoptedAt: -1 })
       .lean();
@@ -1523,6 +1782,7 @@ module.exports = {
   createResolution,
   getResolutions,
   getResolution,
+  getNextResolutionNumber,
   updateResolution,
   submitResolution,
   resubmitResolution,
@@ -1544,6 +1804,8 @@ module.exports = {
   parseJsonArray,
   parseJsonObject,
   parseRetainedAttachmentIds,
+  resolvePlanLink,
+  resolvePlanLinkFromMeeting,
   formatMemberSignature,
   formatResubmissionNumber,
   stripResubmissionSuffix,

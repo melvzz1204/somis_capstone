@@ -452,24 +452,13 @@ export default function OrganizationDocumentWorkspace({
               Generate report
             </button>
           )}
-          {canManageSubmissions && (!isPlan || !hasActivePlan) && (
+          {isPlan && canManageSubmissions && !hasActivePlan && (
             <button
               type="button"
               onClick={openCreateModal}
-              className={
-                isPlan
-                  ? "rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
-                  : "inline-flex items-center gap-1.5 rounded-lg border border-[#4A0E17]/30 bg-white px-4 py-2.5 text-xs font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5"
-              }
+              className="rounded-lg bg-[#4A0E17] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#601520]"
             >
-              {isPlan ? (
-                "+ New Organization Plan"
-              ) : (
-                <>
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  Upload manually
-                </>
-              )}
+              + New Organization Plan
             </button>
           )}
         </div>
@@ -533,7 +522,7 @@ export default function OrganizationDocumentWorkspace({
               ? "Try a different keyword or clear the search to see all submissions in this view."
               : isPlan
                 ? "Submit the Organization Plan for this academic year to unlock meetings and resolutions."
-                : "Generate a report from the approved plan, activities, meetings, resolutions, and proof photos. You can also upload a signed copy."}
+                : "Generate a report from the approved plan, activities, meetings, resolutions, and proof photos."}
           </p>
           {searchQuery.trim() ? (
             <button
@@ -559,14 +548,14 @@ export default function OrganizationDocumentWorkspace({
                     Generate accomplishment report
                   </button>
                 )}
-                {(!isPlan || !hasActivePlan) && (
+                {isPlan && !hasActivePlan && (
                   <button
                     type="button"
                     onClick={openCreateModal}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#4A0E17]/30 bg-white px-4 py-2.5 text-xs font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5"
                   >
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isPlan ? "New Organization Plan" : "Upload a signed copy"}
+                    New Organization Plan
                   </button>
                 )}
               </div>

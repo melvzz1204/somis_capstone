@@ -7,7 +7,6 @@
     "test": "node --test",
     "dev": "nodemon index.js",
     "backfill:parent-fees": "node scripts/backfillParentFeeTargets.js",
-    "smoke": "node scripts/smokeTest.js",
     "backfill:fee-targets": "node scripts/backfillFeeTargetMembers.js",
     "dummy:fee-paid": "node scripts/markFeeFullyPaid.js",
     "dummy:fee-paid:clear": "node scripts/clearDummyFeePayments.js",

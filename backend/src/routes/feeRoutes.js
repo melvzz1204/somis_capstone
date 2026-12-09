@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const {
   createFee,
+  createDirectFee,
   previewFeeTargets,
   getFees,
   getBorrowingSources,
@@ -31,6 +32,15 @@ router.get(
   protect,
   authorize("org_admin"),
   previewFeeTargets,
+);
+
+// Direct/standalone collection created by the organization leader from a
+// configured dues type. It still needs adviser approval.
+router.post(
+  "/direct",
+  protect,
+  authorize("org_admin"),
+  createDirectFee,
 );
 
 // Active dues collections a secretary can borrow from when drafting a

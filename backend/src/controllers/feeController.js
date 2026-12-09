@@ -6,6 +6,7 @@ const FundBorrowing = require("../models/FundBorrowing");
 const StudentFeeArchive = require("../models/StudentFeeArchive");
 const StudentProfile = require("../models/studentProfile");
 const Resolution = require("../models/Resolution");
+const DuesCollectionType = require("../models/DuesCollectionType");
 const {
   getCurrentAcademicPeriod,
   getAcademicPeriodFilter,
@@ -22,6 +23,7 @@ const {
   roundMoney,
 } = require("../util/fundBorrowings");
 const { markNotificationSeen } = require("./notificationController");
+const { composeAudienceLabel } = require("../util/audienceLabel");
 
 const markDuesSeen = (userId) =>
   markNotificationSeen(userId, ["dues"]).catch(() => {});
@@ -119,6 +121,88 @@ const resolveTargetMembers = async (orgId, targetYearLevel) => {
 };
 
 const ALL_PERIOD_ROLES = ["treasurer", "org_admin", "adviser"];
+
+const programLabel = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const capitals = (text.match(/[A-Z0-9]/g) || []).join("");
+  if (capitals.length >= 2) return capitals;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > 1) {
+    const initials = words
+      .map((word) => (word.match(/[A-Za-z0-9]/) || [""])[0])
+      .join("")
+      .toUpperCase();
+    if (initials.length >= 2) return initials;
+  }
+  return (text.match(/[A-Za-z0-9]/g) || []).join("").toUpperCase();
+};
+
+const AUDIENCE_ALL_MEMBERS = "All org members";
+const AUDIENCE_ORG_OFFICERS = "All Org Officers";
+const AUDIENCE_YEAR_LABELS = [
+  "1st Year",
+  "2nd Year",
+  "3rd Year",
+  "4th Year",
+  "5th Year+",
+];
+
+// Resolve a collection audience on top of the existing year-level roster
+// resolver. Programs use their short label (BSIT, BSIS) and the officers
+// option keeps only non-Member roster rows. The year level may also come from
+// the audience label itself, which is how the resolution form stores it.
+const resolveAudienceTargetMembers = async (
+  orgId,
+  { targetAudience = "", targetProgram = "", targetYearLevel = "All" } = {},
+) => {
+  const audience = String(targetAudience || "").trim();
+  const normalized = audience.replace(/^all\s+/i, "").trim();
+  const audienceYear = AUDIENCE_YEAR_LABELS.find(
+    (label) => label.toLowerCase() === normalized.toLowerCase(),
+  );
+  const effectiveYear = targetYearLevel || audienceYear || "All";
+
+  const result = await resolveTargetMembers(orgId, effectiveYear);
+  if (!audience) return result;
+
+  if (/^(org members only|org members|members)$/i.test(normalized)) {
+    return result;
+  }
+  if (/^(org officers|officers)$/i.test(normalized)) {
+    return {
+      ...result,
+      targetMembers: result.targetMembers.filter(
+        (member) =>
+          String(member.role || "").trim().toLowerCase() !== "member",
+      ),
+    };
+  }
+  if (audienceYear) {
+    return {
+      ...result,
+      targetMembers: result.targetMembers.filter(
+        (member) => String(member.yearLevel || "").trim() === audienceYear,
+      ),
+    };
+  }
+
+  // "BSIT 1st Year" stores the program and year separately, but an older label
+  // may only carry the composed text. Prefer the explicit program column and
+  // fall back to the first word of the label.
+  const explicitProgram = String(targetProgram || "").trim();
+  const program = (
+    explicitProgram ||
+    normalized.replace(/\s+(1st|2nd|3rd|4th|5th\+?)\s+year.*$/i, "").trim() ||
+    normalized
+  ).toUpperCase();
+  return {
+    ...result,
+    targetMembers: result.targetMembers.filter(
+      (member) => programLabel(member.program) === program,
+    ),
+  };
+};
 
 // Financial snapshot per dues collection for the treasurer ledger. Expenses
 // charged to a collection and amounts lent out through internal borrowings
@@ -392,6 +476,8 @@ const normalizeFeeFields = (body = {}) => {
     amount: numericAmount,
     academicYear: body.academicYear,
     semester: body.semester,
+    targetAudience: String(body.targetAudience || "").trim(),
+    targetProgram: String(body.targetProgram || "").trim(),
     targetYearLevel,
     dueDate: parsedDueDate,
     description: String(body.description || "").trim(),
@@ -434,6 +520,50 @@ const getDuesPlanFromResolution = (resolution) => {
   };
 };
 
+// The resolution audience is authoritative for a resolution-based collection.
+// Collection-only resolutions target all members for the dues-specific year;
+// activity resolutions carry the program/year chosen on the proposal.
+const getDuesAudienceFromResolution = (resolution) => {
+  const proposal = resolution?.activityProposal;
+  if (!proposal) return null;
+
+  const isCollectionOnly = proposal.proposalType === "collection";
+  if (isCollectionOnly) {
+    return {
+      targetAudience: AUDIENCE_ALL_MEMBERS,
+      targetProgram: "",
+      targetYearLevel: TARGET_LEVELS.includes(
+        proposal.duesCollectionTargetYearLevel,
+      )
+        ? proposal.duesCollectionTargetYearLevel
+        : "All",
+    };
+  }
+
+  const targetProgram = String(proposal.targetProgram || "").trim();
+  const targetYearLevel = AUDIENCE_YEAR_LABELS.includes(
+    String(proposal.targetYearLevel || "").trim(),
+  )
+    ? String(proposal.targetYearLevel).trim()
+    : "All";
+  const targetAudience =
+    String(proposal.targetAudience || "").trim() ||
+    composeAudienceLabel({
+      program: targetProgram,
+      year: targetYearLevel === "All" ? "" : targetYearLevel,
+      section: proposal.targetSection,
+    });
+
+  return { targetAudience, targetProgram, targetYearLevel };
+};
+
+// Overlay the resolution audience on a collection request so the stored target
+// always matches what the resolution authorized.
+const withResolutionAudienceFields = (body = {}, resolution) => {
+  const audience = getDuesAudienceFromResolution(resolution);
+  return audience ? { ...body, ...audience } : body;
+};
+
 // The adopted resolution's dues plan is authoritative. Any client supplied
 // title, category, or amount is replaced so the collection cannot drift from
 // what the signatories approved.
@@ -474,6 +604,8 @@ const archiveExpiredFees = async (orgId) => {
 const previewFeeTargets = async (req, res) => {
   try {
     const targetYearLevel = String(req.query.targetYearLevel || "All").trim();
+    const targetAudience = String(req.query.targetAudience || "").trim();
+    const targetProgram = String(req.query.targetProgram || "").trim();
 
     if (!TARGET_LEVELS.includes(targetYearLevel)) {
       return res.status(400).json({
@@ -482,14 +614,18 @@ const previewFeeTargets = async (req, res) => {
       });
     }
 
-    const { targetMembers, diagnostics } = await resolveTargetMembers(
-      req.user.organization,
-      targetYearLevel,
-    );
+    const { targetMembers, diagnostics } =
+      await resolveAudienceTargetMembers(req.user.organization, {
+        targetAudience,
+        targetProgram,
+        targetYearLevel,
+      });
 
     return res.status(200).json({
       success: true,
       data: {
+        targetAudience,
+        targetProgram,
         targetYearLevel,
         targetMemberCount: targetMembers.length,
         targetMembers,
@@ -533,7 +669,7 @@ const createFee = async (req, res) => {
         _id: resolutionId,
         org: targetOrgId,
       }).select(
-        "status resolutionNumber adviserReview activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel",
+        "status resolutionNumber adviserReview activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel activityProposal.targetAudience activityProposal.targetProgram activityProposal.targetYearLevel activityProposal.targetSection",
       );
     } catch (_error) {
       resolution = null;
@@ -585,7 +721,10 @@ const createFee = async (req, res) => {
     const activePeriod = await getCurrentAcademicPeriod();
     const feeFields = normalizeFeeFields(
       withAcademicPeriodFields(
-        withDuesPlanFields(req.body, duesPlan),
+        withResolutionAudienceFields(
+          withDuesPlanFields(req.body, duesPlan),
+          resolution,
+        ),
         activePeriod,
       ),
     );
@@ -598,9 +737,13 @@ const createFee = async (req, res) => {
       });
     }
 
-    const { targetMembers } = await resolveTargetMembers(
+    const { targetMembers } = await resolveAudienceTargetMembers(
       targetOrgId,
-      feeFields.targetYearLevel,
+      {
+        targetAudience: feeFields.targetAudience,
+        targetProgram: feeFields.targetProgram,
+        targetYearLevel: feeFields.targetYearLevel,
+      },
     );
     if (targetMembers.length === 0) {
       return res.status(400).json({
@@ -636,6 +779,163 @@ const createFee = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Server Error: Could not save fee record.",
+      error: error.message,
+    });
+  }
+};
+
+const createDirectFee = async (req, res) => {
+  try {
+    const targetOrgId = req.user?.organization;
+    if (!targetOrgId) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Organization ID is required. Could not associate fee with an organization.",
+      });
+    }
+
+    const duesTypeId = req.body.duesTypeId || req.body.duesType;
+    if (!duesTypeId) {
+      return res.status(400).json({
+        success: false,
+        message: "Select a dues type before creating a direct collection.",
+      });
+    }
+
+    const duesType = await DuesCollectionType.findOne({
+      _id: duesTypeId,
+      org: targetOrgId,
+      status: "active",
+    });
+    if (!duesType) {
+      return res.status(404).json({
+        success: false,
+        message: "The selected dues type was not found or is archived.",
+      });
+    }
+
+    const activePeriod = await getCurrentAcademicPeriod();
+    const targetAudience = String(
+      req.body.targetAudience || duesType.defaultTargetAudience || "All org members",
+    ).trim();
+    const normalizedAudience = targetAudience
+      .replace(/^all\s+/i, "")
+      .trim();
+    const isAllAudience = /^(org members|all members)$/i.test(
+      normalizedAudience,
+    );
+    const isOfficerAudience = /^(org officers|officers)$/i.test(
+      normalizedAudience,
+    );
+    const isYearAudience = AUDIENCE_YEAR_LABELS.includes(normalizedAudience);
+    const targetProgram =
+      String(req.body.targetProgram || "").trim() ||
+      (!isAllAudience && !isOfficerAudience && !isYearAudience
+        ? normalizedAudience
+        : "");
+    const feeFields = normalizeFeeFields(
+      withAcademicPeriodFields(
+        {
+          title: req.body.title || duesType.name,
+          category: req.body.category || duesType.category,
+          amount:
+            req.body.amount !== undefined
+              ? req.body.amount
+              : duesType.defaultAmount,
+          targetAudience,
+          targetProgram,
+          targetYearLevel:
+            req.body.targetYearLevel ||
+            duesType.defaultTargetYearLevel ||
+            "All",
+          dueDate: req.body.dueDate,
+          description:
+            req.body.description !== undefined
+              ? req.body.description
+              : duesType.description,
+          requiresClearance:
+            req.body.requiresClearance !== undefined
+              ? req.body.requiresClearance
+              : duesType.defaultRequiresClearance,
+        },
+        activePeriod,
+      ),
+    );
+
+    if (!feeFields) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Provide a valid collection amount, target year level, and due date.",
+      });
+    }
+
+    if (feeFields.dueDate <= new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: "The due date must be in the future.",
+      });
+    }
+
+    const existing = await Fee.findOne({
+      org: targetOrgId,
+      duesType: duesType._id,
+      academicYear: activePeriod.academicYear,
+      status: { $ne: "archived" },
+      approvalStatus: { $ne: "rejected" },
+    }).select("_id title status approvalStatus");
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "A collection for this dues type already exists for the academic year. Edit or archive the existing collection instead.",
+      });
+    }
+
+    const { targetMembers } = await resolveAudienceTargetMembers(
+      targetOrgId,
+      {
+        targetAudience: feeFields.targetAudience,
+        targetProgram: feeFields.targetProgram,
+        targetYearLevel: feeFields.targetYearLevel,
+      },
+    );
+    if (targetMembers.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No eligible roster members match the selected target group.",
+      });
+    }
+
+    const newFee = await Fee.create({
+      org: targetOrgId,
+      ...feeFields,
+      source: "direct",
+      duesType: duesType._id,
+      resolution: null,
+      targetMembers,
+      targetMemberCount: targetMembers.length,
+      expectedCollection: targetMembers.length * feeFields.amount,
+      approvalStatus: "pending_adviser",
+      createdBy: req.user._id,
+      status: feeFields.dueDate <= new Date() ? "archived" : "active",
+    });
+    const [feeWithProgress] = await addCollectionProgress([newFee]);
+
+    await markDuesSeen(req.user._id);
+    return res.status(201).json({
+      success: true,
+      message: `Direct collection created for ${targetMembers.length} member${
+        targetMembers.length === 1 ? "" : "s"
+      } and submitted for adviser approval.`,
+      data: feeWithProgress,
+    });
+  } catch (error) {
+    console.error("Error creating direct fee record:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server Error: Could not save the direct collection.",
       error: error.message,
     });
   }
@@ -745,7 +1045,9 @@ const getFees = async (req, res) => {
         );
     }
     if (!isMemberView) {
-      feeQuery.populate("adviserReview.reviewedBy", "name email");
+      feeQuery
+        .populate("adviserReview.reviewedBy", "name email")
+        .populate("duesType", "name category");
     }
     const fees = await feeQuery;
     const isStaffView =
@@ -879,21 +1181,27 @@ const updateFee = async (req, res) => {
 
     // Keep an existing collection aligned with its adopted resolution plan.
     let duesPlan = null;
+    let linkedResolution = null;
     const resolutionRef = fee.resolution?._id || fee.resolution;
     if (resolutionRef) {
       try {
         const resolution = await Resolution.findById(resolutionRef).select(
-          "activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel",
+          "activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionAmount activityProposal.proposalType activityProposal.duesCollectionTargetYearLevel activityProposal.targetAudience activityProposal.targetProgram activityProposal.targetYearLevel activityProposal.targetSection",
         );
+        linkedResolution = resolution;
         duesPlan = getDuesPlanFromResolution(resolution);
       } catch (_error) {
         duesPlan = null;
+        linkedResolution = null;
       }
     }
 
     const feeFields = normalizeFeeFields(
       withAcademicPeriodFields(
-        withDuesPlanFields(req.body, duesPlan),
+        withResolutionAudienceFields(
+          withDuesPlanFields(req.body, duesPlan),
+          linkedResolution,
+        ),
         fee,
       ),
     );
@@ -926,12 +1234,18 @@ const updateFee = async (req, res) => {
     }
 
     const targetChanged =
-      feeFields.targetYearLevel !== fee.targetYearLevel;
+      feeFields.targetYearLevel !== fee.targetYearLevel ||
+      feeFields.targetAudience !== fee.targetAudience ||
+      feeFields.targetProgram !== fee.targetProgram;
     let targetMembers = fee.targetMembers;
     if (targetChanged || !targetMembers.length) {
-      const resolvedTargets = await resolveTargetMembers(
+      const resolvedTargets = await resolveAudienceTargetMembers(
         req.user.organization,
-        feeFields.targetYearLevel,
+        {
+          targetAudience: feeFields.targetAudience,
+          targetProgram: feeFields.targetProgram,
+          targetYearLevel: feeFields.targetYearLevel,
+        },
       );
       targetMembers = resolvedTargets.targetMembers;
       if (targetMembers.length === 0) {
@@ -1395,6 +1709,7 @@ const getBorrowingSources = async (req, res) => {
 
 module.exports = {
   createFee,
+  createDirectFee,
   previewFeeTargets,
   getFees,
   getBorrowingSources,
@@ -1407,6 +1722,7 @@ module.exports = {
   applyFeeReviewDecision,
   refreshFeeTargetRoster,
   resolveTargetMembers,
+  resolveAudienceTargetMembers,
   dedupeRosterByEmail,
   getDuesPlanFromResolution,
   withDuesPlanFields,

@@ -10,14 +10,16 @@ const normalize = (value) => String(value || "").trim();
 export function useRealtimeRefresh(
   resources,
   onRefresh,
-  { organizationId = "", debounceMs = 400 } = {},
+  { organizationId = "", debounceMs = 400, fallbackMs = 0 } = {},
 ) {
   const refreshRef = useRef(onRefresh);
-  refreshRef.current = onRefresh;
-
   const resourceKey = Array.isArray(resources)
     ? resources.join("|")
     : String(resources || "");
+
+  useEffect(() => {
+    refreshRef.current = onRefresh;
+  }, [onRefresh]);
 
   useEffect(() => {
     if (!resourceKey) return undefined;
@@ -56,14 +58,21 @@ export function useRealtimeRefresh(
     realtimeSocket.on("data-updated", handleDataUpdated);
     realtimeSocket.on("connect", handleConnect);
     document.addEventListener("visibilitychange", handleVisibility);
+    const fallbackTimer =
+      fallbackMs > 0
+        ? window.setInterval(() => {
+            if (!realtimeSocket.connected) scheduleRefresh();
+          }, fallbackMs)
+        : null;
 
     return () => {
       if (timer) window.clearTimeout(timer);
+      if (fallbackTimer) window.clearInterval(fallbackTimer);
       realtimeSocket.off("data-updated", handleDataUpdated);
       realtimeSocket.off("connect", handleConnect);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [resourceKey, organizationId, debounceMs]);
+  }, [resourceKey, organizationId, debounceMs, fallbackMs]);
 }
 
 export default useRealtimeRefresh;

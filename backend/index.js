@@ -62,10 +62,25 @@ mongoose
       "http://127.0.0.1:5174",
       "https://somis-capstone.vercel.app",
     ];
+    const isSocketOriginAllowed = (origin) => {
+      if (!origin) return true;
+      const normalized = origin.replace(/\/$/, "");
+      return (
+        socketAllowedOrigins.includes(normalized) ||
+        /^https:\/\/[a-z0-9-]+(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(
+          normalized,
+        )
+      );
+    };
 
     const io = new Server(httpServer, {
       cors: {
-        origin: socketAllowedOrigins,
+        origin(origin, callback) {
+          if (isSocketOriginAllowed(origin)) return callback(null, true);
+          return callback(
+            new Error(`Socket origin is not allowed: ${origin}`),
+          );
+        },
         credentials: true,
       },
     });
@@ -85,6 +100,8 @@ mongoose
     });
   }) */
     app.locals.io = io;
+    // Bind IPv4 explicitly. The frontend normalizes a localhost socket URL to
+    // 127.0.0.1 so Firefox does not attempt an IPv6-only connection first.
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(
         `✅ Server running safely on port ${PORT} in ${process.env.NODE_ENV || "production"} mode`,

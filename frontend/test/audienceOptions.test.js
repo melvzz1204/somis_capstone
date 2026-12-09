@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   AUDIENCE_ALL_MEMBERS,
   AUDIENCE_LEGACY_ALL_MEMBERS,
+  AUDIENCE_ORG_OFFICERS,
   audienceYearLevel,
   buildAudienceGroups,
   buildAudienceOptions,
@@ -116,6 +117,34 @@ test("members are matched by the chosen columns", () => {
   assert.equal(
     matchAudienceMembers(roster, { section: "BSIS 2-A" }).length,
     1,
+  );
+});
+
+test("org officers audience targets the officer roster only", () => {
+  const officerRoster = [
+    { email: "pres@example.com", role: "President" },
+    { email: "sec@example.com", role: "Secretary" },
+    { email: "member@example.com", role: "Member" },
+    { email: "adviser@example.com", role: "Faculty Adviser" },
+  ];
+
+  assert.equal(
+    composeAudienceLabel({ program: AUDIENCE_ORG_OFFICERS }),
+    AUDIENCE_ORG_OFFICERS,
+  );
+  assert.deepEqual(
+    parseAudienceSelection(AUDIENCE_ORG_OFFICERS, officerRoster),
+    { program: AUDIENCE_ORG_OFFICERS, year: "", section: "" },
+  );
+  assert.deepEqual(
+    parseAudienceSelection("All Org Officers", officerRoster),
+    { program: AUDIENCE_ORG_OFFICERS, year: "", section: "" },
+  );
+  assert.deepEqual(
+    matchAudienceMembers(officerRoster, {
+      program: AUDIENCE_ORG_OFFICERS,
+    }).map((member) => member.role),
+    ["President", "Secretary"],
   );
 });
 

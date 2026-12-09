@@ -142,6 +142,11 @@ const PROPOSAL_FIELDS = [
   "duesCollectionCategory",
   "duesCollectionCategoryLabel",
   "duesCollectionAmount",
+  "duesSuggestedRate",
+  "duesSuggestedTargetCount",
+  "duesSuggestedBudget",
+  "duesSuggestedOtherFunding",
+  "duesManualOverride",
   "proposalType",
   "duesCollectionTargetYearLevel",
   "duesCollectionReason",
@@ -453,6 +458,21 @@ const buildActivityProposal = (raw = {}, attachments = []) => {
     proposal.totalBudgetAllocation = Number.isFinite(budget)
       ? budget
       : proposal.totalBudgetAllocation;
+  }
+  [
+    "duesSuggestedRate",
+    "duesSuggestedTargetCount",
+    "duesSuggestedBudget",
+    "duesSuggestedOtherFunding",
+  ].forEach((field) => {
+    if (proposal[field] === undefined) return;
+    const value = Number(proposal[field]);
+    proposal[field] = Number.isFinite(value) ? value : 0;
+  });
+  if (proposal.duesManualOverride !== undefined) {
+    proposal.duesManualOverride =
+      proposal.duesManualOverride === true ||
+      proposal.duesManualOverride === "true";
   }
   if (proposal.sourceOfFunds !== undefined) {
     // Multiple sources are stored one per line; drop blanks so the saved
@@ -1759,7 +1779,7 @@ const getAdoptableResolutions = async (req, res) => {
       status: "Adopted",
     })
       .select(
-        "resolutionNumber title adoptedAt targetYearLevel activityProposal.proposalTitle activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionCategoryLabel activityProposal.duesCollectionAmount activityProposal.duesCollectionTargetYearLevel activityProposal.proposalType",
+        "resolutionNumber title adoptedAt targetYearLevel activityProposal.proposalTitle activityProposal.requiresFeeCollection activityProposal.duesCollectionTitle activityProposal.duesCollectionCategory activityProposal.duesCollectionCategoryLabel activityProposal.duesCollectionAmount activityProposal.duesCollectionTargetYearLevel activityProposal.proposalType activityProposal.targetAudience activityProposal.targetProgram activityProposal.targetYearLevel activityProposal.targetSection",
       )
       .sort({ adoptedAt: -1 })
       .lean();

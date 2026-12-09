@@ -44,8 +44,12 @@ export function useNotificationBadges() {
       refresh();
     };
     realtimeSocket.on("data-updated", handleDataUpdated);
+    const fallbackTimer = window.setInterval(() => {
+      if (!realtimeSocket.connected) refresh();
+    }, 60000);
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(fallbackTimer);
       realtimeSocket.off("data-updated", handleDataUpdated);
     };
   }, [refresh]);

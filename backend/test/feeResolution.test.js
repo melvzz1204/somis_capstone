@@ -42,6 +42,28 @@ test("a new fee that references a resolution passes the resolution guard", async
   assert.ok(fee.resolution);
 });
 
+test("a direct fee requires a dues type", async () => {
+  await assert.rejects(
+    new Fee({ ...baseFee(), source: "direct" }).validate(),
+    (error) => {
+      assert.ok(error.errors.duesType);
+      return true;
+    },
+  );
+});
+
+test("a direct fee with a dues type passes authorization", async () => {
+  const fee = new Fee({
+    ...baseFee(),
+    source: "direct",
+    duesType: new mongoose.Types.ObjectId(),
+  });
+
+  await fee.validate();
+  assert.ok(fee.duesType);
+  assert.equal(fee.resolution, null);
+});
+
 test("legacy fees (not new) remain valid without a resolution", async () => {
   const fee = new Fee(baseFee());
   // Simulate a persisted record loaded from the database.

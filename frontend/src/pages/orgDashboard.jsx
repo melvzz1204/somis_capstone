@@ -15,6 +15,7 @@ import OrganizationDocumentWorkspace from "../component/organization-main/organi
 import AcademicPeriodSettings from "../component/organization-main/AcademicPeriodSettings";
 import SignatoryStatusCard from "../component/organization-main/signatoryStatusText";
 import FeeModal from "../component/organization-main/feesModal";
+import DuesTypeManager from "../component/organization-main/duesTypeManager";
 import { useUnreadMeetings } from "../util/useUnreadMeetings";
 import { useNotificationBadges } from "../util/useNotificationBadges";
 
@@ -688,6 +689,7 @@ export default function OrgDashboard() {
   const [isLoadingFees, setIsLoadingFees] = useState(false);
   const [feeNotice, setFeeNotice] = useState("");
   const [isFeeModalOpen, setIsFeeModalOpen] = useState(false);
+  const [isDuesTypeManagerOpen, setIsDuesTypeManagerOpen] = useState(false);
   const [editingFee, setEditingFee] = useState(null);
   const [rejectionFee, setRejectionFee] = useState(null);
   const [feeView, setFeeView] = useState("active");
@@ -894,14 +896,14 @@ export default function OrgDashboard() {
   }, []);
 
   useRealtimeRefresh(
-    ["resolutions", "orgmembers", "fees", "organizations"],
+    ["resolutions", "orgmembers", "fees", "payments", "organizations"],
     () => {
       loadResolutions();
       loadOrganizationMembers();
       loadFeeDrives(true);
       loadClasses();
     },
-    { organizationId: user?.organization?._id || user?.organization || "" },
+    { fallbackMs: 30000 },
   );
 
   // Class detail modal (view officers + roster per class).
@@ -983,10 +985,14 @@ export default function OrgDashboard() {
     const orgId = orgRef?._id || orgRef;
     const orgType = orgRef?.organizationType;
     if (!user || !orgId || orgType === "suborganization" || orgType === "class") {
-      if (user) setClasses([]);
-      return;
+      if (!user) return undefined;
+      const timer = window.setTimeout(() => setClasses([]), 0);
+      return () => window.clearTimeout(timer);
     }
-    loadClasses();
+    const timer = window.setTimeout(() => {
+      loadClasses();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [user, loadClasses]);
 
   // Nav badge counts the whole roster (officers included) except the adviser
@@ -1775,18 +1781,25 @@ export default function OrgDashboard() {
                       Dues Collection
                     </h3>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      As Organization President, set the dues amount. Each
-                      collection requires an adopted resolution and Faculty
-                      Adviser approval before it is finalized for students.
+                      Set dues from an adopted resolution or from a direct dues
+                      type. Every collection still needs Faculty Adviser
+                      approval before it is finalized for students.
                     </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => loadFeeDrives(true)}
                       className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                     >
                       Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDuesTypeManagerOpen(true)}
+                      className="rounded-xl border border-[#4A0E17]/30 bg-white px-3 py-2.5 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                    >
+                      Manage Dues Types
                     </button>
                     <button
                       type="button"
@@ -2376,9 +2389,20 @@ export default function OrgDashboard() {
           setEditingFee(null);
         }}
         onSubmitSuccess={handleFeeSuccess}
+        onManageDuesTypes={() => {
+          setIsFeeModalOpen(false);
+          setEditingFee(null);
+          setIsDuesTypeManagerOpen(true);
+        }}
         org={org}
         user={user}
         fee={editingFee}
+      />
+
+      <DuesTypeManager
+        isOpen={isDuesTypeManagerOpen}
+        onClose={() => setIsDuesTypeManagerOpen(false)}
+        onChanged={() => loadFeeDrives(true)}
       />
 
       {rejectionFee && (

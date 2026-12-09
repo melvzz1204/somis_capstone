@@ -407,10 +407,6 @@ function ScreenStatus({
   academicYear,
   organization,
 }) {
-  const pendingRequirements = requirements.filter(
-    (requirement) => !requirement.isSatisfied,
-  );
-
   let icon = <ShieldAlert className="h-5 w-5" aria-hidden="true" />;
   let title = "Due status not yet available";
   let description =
@@ -439,7 +435,7 @@ function ScreenStatus({
     tone = "border-emerald-300 bg-emerald-50 text-emerald-950";
   } else if (totalCount > 0) {
     title = "Clearance in progress";
-    description = `${satisfiedCount} of ${totalCount} requirements completed.`;
+    description = "";
     tone = "border-amber-300 bg-amber-50 text-amber-950";
   }
 
@@ -451,13 +447,15 @@ function ScreenStatus({
             <span className="mt-0.5 shrink-0">{icon}</span>
             <div className="min-w-0">
               <h3 className="text-sm font-extrabold">{title}</h3>
-              <p className="mt-0.5 text-xs leading-5 opacity-80">
-                {description}
-              </p>
-              {!isLoading && isCicsso && pendingRequirements.length > 0 && (
+              {description && (
+                <p className="mt-0.5 text-xs leading-5 opacity-80">
+                  {description}
+                </p>
+              )}
+              {!isLoading && isCicsso && !isCleared && (
                 <p className="mt-1 text-[11px] font-semibold opacity-80">
-                  Pending:{" "}
-                  {pendingRequirements.map((item) => item.label).join(", ")}
+                  The PDF download unlocks once every clearance requirement is
+                  completed.
                 </p>
               )}
             </div>
@@ -475,20 +473,18 @@ function ScreenStatus({
             <button
               type="button"
               onClick={onDownload}
-              disabled={!isCicsso || isLoading || isDownloading}
+              disabled={!isCicsso || isLoading || isDownloading || !isCleared}
               title={
-                isCleared
-                  ? "Download your clearance as an A4 PDF"
-                  : "Download your current clearance progress as an A4 PDF"
+                !isCicsso
+                  ? "Organization membership required"
+                  : isCleared
+                    ? "Download your clearance as an A4 PDF"
+                    : "Complete all clearance requirements before downloading"
               }
               className="inline-flex min-h-10 items-center justify-center gap-2 bg-[#4A0E17] px-3 text-xs font-bold text-white hover:bg-[#36080E] disabled:bg-slate-300 disabled:text-slate-600"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              {isDownloading
-                ? "Preparing PDF..."
-                : isCleared
-                  ? "Download PDF"
-                  : "Download progress PDF"}
+              {isDownloading ? "Preparing PDF..." : "Download PDF"}
             </button>
           </div>
         </div>
@@ -610,6 +606,12 @@ export default function DigitalClearance({
   const handleDownloadPdf = async () => {
     const paper = paperRef.current;
     if (!paper || !isCicsso || isLoading || isDownloading) return;
+    if (!isDocumentCleared) {
+      setDownloadError(
+        "Complete every clearance requirement before downloading your clearance. Unpaid or unverified dues and fines must be settled first.",
+      );
+      return;
+    }
 
     setIsDownloading(true);
     setDownloadError("");
@@ -657,9 +659,7 @@ export default function DigitalClearance({
         .trim()
         .replace(/[^a-z0-9-]+/gi, "-");
       const fileAcademicYear = academicYear.replace(/\s+/g, "");
-      const documentType = isDocumentCleared
-        ? "Clearance"
-        : "Clearance-Progress";
+      const documentType = "Clearance";
       const organizationPrefix =
         getOrganizationClearanceConfig(organization).acronym;
       pdf.save(

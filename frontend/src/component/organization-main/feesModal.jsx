@@ -9,6 +9,7 @@ import {
   getEffectiveAcademicPeriod,
 } from "../../util/academicPeriod";
 import { capitalizeTitle } from "../../util/textFormat";
+import { composeAudienceLabel } from "../../util/audienceOptions";
 import { useToast } from "../../util/toastContext";
 
 // Inline Icon Components
@@ -60,6 +61,47 @@ const hasCompleteDuesPlan = (proposal) =>
       Number(proposal.duesCollectionAmount) > 0,
   );
 
+const TARGET_YEAR_VALUES = [
+  "All",
+  "1st Year",
+  "2nd Year",
+  "3rd Year",
+  "4th Year",
+  "5th Year+",
+];
+
+// The collection audience always follows the adopted resolution. Collection
+// only resolutions bill all members for the dues-specific year, while activity
+// resolutions carry the program and year chosen on the proposal.
+const resolutionAudienceFor = (resolution) => {
+  const plan = resolution?.activityProposal || {};
+  if (plan.proposalType === "collection") {
+    return {
+      targetAudience: "All org members",
+      targetProgram: "",
+      targetYearLevel: TARGET_YEAR_VALUES.includes(
+        plan.duesCollectionTargetYearLevel,
+      )
+        ? plan.duesCollectionTargetYearLevel
+        : "All",
+    };
+  }
+
+  const year = String(plan.targetYearLevel || "").trim();
+  const program = String(plan.targetProgram || "").trim();
+  return {
+    targetAudience:
+      String(plan.targetAudience || "").trim() ||
+      composeAudienceLabel({
+        program,
+        year: TARGET_YEAR_VALUES.includes(year) && year !== "All" ? year : "",
+        section: plan.targetSection,
+      }),
+    targetProgram: program,
+    targetYearLevel: TARGET_YEAR_VALUES.includes(year) ? year : "All",
+  };
+};
+
 const DEFAULT_SEMESTERS = ACADEMIC_PERIOD_SEMESTERS;
 const DEFAULT_TARGET_LEVELS = [
   { value: "All", label: "All Students" },
@@ -69,11 +111,24 @@ const DEFAULT_TARGET_LEVELS = [
   { value: "4th Year", label: "4th Year Only" },
   { value: "5th Year+", label: "5th Year & Above" },
 ];
+const DIRECT_FEE_CATEGORIES = ["General", "Activity", "Clearance", "Others"];
+const AUDIENCE_OPTIONS = [
+  { value: "All org members", label: "All members" },
+  { value: "BSIT", label: "BSIT" },
+  { value: "BSIS", label: "BSIS" },
+  { value: "All Org Officers", label: "All Org Officers" },
+];
+const isProgramAudience = (value) =>
+  Boolean(value) &&
+  value !== "All org members" &&
+  value !== "All Org Officers" &&
+  !String(value).startsWith("All ");
 
 export default function FeeModal({
   isOpen,
   onClose,
   onSubmitSuccess,
+  onManageDuesTypes,
   org,
   user,
   fee = null,
@@ -118,17 +173,24 @@ export default function FeeModal({
 
   // Form State
   const [formData, setFormData] = useState({
+    source: "resolution",
+    duesTypeId: "",
     feeCategory: "",
     customFeeName: "",
     amount: "",
     academicYear: "",
     semester: "",
+    targetAudience: "All org members",
+    targetProgram: "",
     targetYearLevel: "",
     dueDate: "",
     description: "",
     resolutionId: "",
     requiresClearance: false,
   });
+
+  const [duesTypes, setDuesTypes] = useState([]);
+  const [duesTypesLoading, setDuesTypesLoading] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -163,6 +225,8 @@ export default function FeeModal({
 
     resetTimerRef.current = window.setTimeout(() => {
       setFormData({
+        source: fee?.source === "direct" ? "direct" : "resolution",
+        duesTypeId: fee?.duesType?._id || fee?.duesType || "",
         feeCategory: fee?.category || "",
         customFeeName: fee?.title || "",
         amount: fee?.amount ?? "",
@@ -173,6 +237,8 @@ export default function FeeModal({
           "",
         semester:
           fee?.semester || activePeriod.semester || semesters[0]?.value || "",
+        targetAudience: fee?.targetAudience || "All org members",
+        targetProgram: fee?.targetProgram || "",
         targetYearLevel:
           fee?.targetYearLevel || targetLevels[0]?.value || "All",
         dueDate: fee?.dueDate
@@ -197,6 +263,34 @@ export default function FeeModal({
   ]);
 
   useEffect(() => {
+    if (!isOpen) return undefined;
+    let isCurrent = true;
+    const timer = window.setTimeout(() => {
+      setDuesTypesLoading(true);
+      API.get("/dues-types", {
+        params: {
+          ...(fee?.source === "direct" ? { includeArchived: "true" } : {}),
+        },
+      })
+        .then((response) => {
+          if (!isCurrent) return;
+          const data = response?.data || response;
+          setDuesTypes(Array.isArray(data) ? data : []);
+        })
+        .catch(() => {
+          if (isCurrent) setDuesTypes([]);
+        })
+        .finally(() => {
+          if (isCurrent) setDuesTypesLoading(false);
+        });
+    }, 0);
+    return () => {
+      isCurrent = false;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, fee?._id, fee?.source]);
+
+  useEffect(() => {
     if (!isOpen || !formData.targetYearLevel) return undefined;
 
     let isCurrentRequest = true;
@@ -209,7 +303,15 @@ export default function FeeModal({
     });
 
     API.get("/fees/target-preview", {
-      params: { targetYearLevel: formData.targetYearLevel },
+      params: {
+        targetYearLevel: formData.targetYearLevel,
+        ...(formData.targetAudience
+          ? { targetAudience: formData.targetAudience }
+          : {}),
+        ...(formData.targetProgram
+          ? { targetProgram: formData.targetProgram }
+          : {}),
+      },
     })
       .then((response) => {
         if (!isCurrentRequest) return;
@@ -228,7 +330,13 @@ export default function FeeModal({
     return () => {
       isCurrentRequest = false;
     };
-  }, [isOpen, formData.targetYearLevel]);
+  }, [
+    isOpen,
+    formData.targetYearLevel,
+    formData.source,
+    formData.targetAudience,
+    formData.targetProgram,
+  ]);
 
   // A fee drive must be authorized by an adopted resolution. Load the options
   // so the president can attach one (required for new collections). Options
@@ -287,12 +395,38 @@ export default function FeeModal({
     };
   }, [isOpen]);
 
+  // Keep the collection audience aligned with the selected resolution. The
+  // audience is read-only in resolution mode, so it always mirrors the
+  // resolution even when editing an older collection.
+  useEffect(() => {
+    if (!isOpen || formData.source !== "resolution") return undefined;
+    const selected = adoptedResolutions.find(
+      (item) => String(item._id) === String(formData.resolutionId),
+    );
+    if (!selected) return undefined;
+    const audience = resolutionAudienceFor(selected);
+    const timer = window.setTimeout(() => {
+      setFormData((prev) => {
+        if (
+          prev.targetAudience === audience.targetAudience &&
+          prev.targetProgram === audience.targetProgram &&
+          prev.targetYearLevel === audience.targetYearLevel
+        ) {
+          return prev;
+        }
+        return { ...prev, ...audience };
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, formData.source, formData.resolutionId, adoptedResolutions]);
+
   if (!isOpen) return null;
 
   const selectedResolution = adoptedResolutions.find(
     (item) => String(item._id) === String(formData.resolutionId),
   );
   const selectedPlan = selectedResolution?.activityProposal || null;
+  const resolutionAudience = resolutionAudienceFor(selectedResolution);
   const categoryDisplay =
     String(selectedPlan?.duesCollectionCategoryLabel || "").trim() ||
     String(selectedPlan?.duesCollectionCategory || "").trim() ||
@@ -338,30 +472,72 @@ export default function FeeModal({
     setFormData((prev) => ({ ...prev, [name]: nextValue }));
   };
 
+  const handleSourceChange = (source) => {
+    setFormData((prev) => ({
+      ...prev,
+      source,
+      targetAudience: "All org members",
+      targetProgram: "",
+      targetYearLevel: "All",
+      ...(source === "resolution" ? { duesTypeId: "" } : { resolutionId: "" }),
+    }));
+    setErrorMsg("");
+  };
+
+  const handleDuesTypeChange = (event) => {
+    const duesTypeId = event.target.value;
+    const selected = duesTypes.find(
+      (item) => String(item._id) === duesTypeId,
+    );
+    setFormData((prev) => ({
+      ...prev,
+      duesTypeId,
+      ...(selected
+        ? {
+            feeCategory: selected.category || "General",
+            customFeeName: selected.name || "",
+            amount:
+              Number(selected.defaultAmount) > 0
+                ? String(selected.defaultAmount)
+                : "",
+            targetAudience:
+              selected.defaultTargetAudience || "All org members",
+            targetProgram: isProgramAudience(
+              selected.defaultTargetAudience,
+            )
+              ? selected.defaultTargetAudience
+              : "",
+            targetYearLevel: selected.defaultTargetYearLevel || "All",
+            requiresClearance: Boolean(selected.defaultRequiresClearance),
+            description: selected.description || "",
+          }
+        : {}),
+    }));
+    setErrorMsg("");
+  };
+
+  const handleAudienceChange = (event) => {
+    const value = event.target.value;
+    setFormData((prev) => ({
+      ...prev,
+      targetAudience: value,
+      targetProgram: isProgramAudience(value) ? value : "",
+      ...(value === "All Org Officers" ? { targetYearLevel: "All" } : {}),
+    }));
+    setErrorMsg("");
+  };
+
   const handleResolutionChange = (e) => {
     const resolutionId = e.target.value;
     const selected = adoptedResolutions.find(
       (item) => String(item._id) === resolutionId,
     );
     const plan = selected?.activityProposal || {};
+    const audience = resolutionAudienceFor(selected);
     setFormData((prev) => {
       const planCategory = String(plan.duesCollectionCategory || "").trim();
       const planTitle = String(plan.duesCollectionTitle || "").trim();
       const planAmount = Number(plan.duesCollectionAmount);
-      const planTargetYear = String(
-        plan.duesCollectionTargetYearLevel || "All",
-      ).trim();
-      // The target group now follows the resolution. Collection-only
-      // resolutions carry their own target year; activity resolutions use the
-      // audience year captured on the resolution.
-      const resolutionTargetYear = String(selected?.targetYearLevel || "").trim();
-      const inheritedTargetYear =
-        [
-          plan.proposalType === "collection" ? planTargetYear : "",
-          resolutionTargetYear,
-        ].find((value) =>
-          targetLevels.some((level) => level.value === value),
-        ) || "All";
 
       return {
         ...prev,
@@ -372,7 +548,7 @@ export default function FeeModal({
           Number.isFinite(planAmount) && planAmount > 0
             ? String(planAmount)
             : "",
-        targetYearLevel: inheritedTargetYear,
+        ...audience,
       };
     });
   };
@@ -395,12 +571,21 @@ export default function FeeModal({
       return;
     }
 
-    // New fee drives must reference an adopted resolution.
-    if (!fee && !formData.resolutionId) {
+    // Resolution-based collections still require an adopted resolution.
+    if (!fee && formData.source === "resolution" && !formData.resolutionId) {
       const resolutionError =
         "Select an adopted resolution to authorize this dues collection.";
       setErrorMsg(resolutionError);
       showToast?.(resolutionError, "error");
+      return;
+    }
+
+    // Direct collections must come from a configured dues type.
+    if (!fee && formData.source === "direct" && !formData.duesTypeId) {
+      const typeError =
+        "Select a dues type before creating a direct collection.";
+      setErrorMsg(typeError);
+      showToast?.(typeError, "error");
       return;
     }
 
@@ -424,16 +609,22 @@ export default function FeeModal({
       academicYear: formData.academicYear,
       semester: formData.semester,
       targetYearLevel: formData.targetYearLevel,
+      targetAudience: formData.targetAudience,
+      targetProgram: formData.targetProgram,
       dueDate: formData.dueDate, // Raw YYYY-MM-DD from input
       description: formData.description.trim(),
-      resolutionId: formData.resolutionId,
+      ...(formData.source === "direct"
+        ? { duesTypeId: formData.duesTypeId }
+        : { resolutionId: formData.resolutionId }),
       requiresClearance: Boolean(formData.requiresClearance),
     };
 
     try {
       const response = fee
         ? await API.patch(`/fees/${fee._id}`, payload)
-        : await API.post("/fees", payload);
+        : formData.source === "direct"
+          ? await API.post("/fees/direct", payload)
+          : await API.post("/fees", payload);
 
       showToast?.(
         fee
@@ -501,7 +692,104 @@ export default function FeeModal({
 
         {/* FORM BODY */}
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
-          {/* AUTHORIZING RESOLUTION */}
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">
+              Collection Source
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={Boolean(fee)}
+                onClick={() => handleSourceChange("resolution")}
+                className={`rounded-lg border px-3 py-2 text-[11px] font-bold transition ${
+                  formData.source === "resolution"
+                    ? "border-[#4A0E17] bg-[#4A0E17] text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                } disabled:cursor-not-allowed disabled:opacity-60`}
+              >
+                From adopted resolution
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(fee)}
+                onClick={() => handleSourceChange("direct")}
+                className={`rounded-lg border px-3 py-2 text-[11px] font-bold transition ${
+                  formData.source === "direct"
+                    ? "border-[#4A0E17] bg-[#4A0E17] text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                } disabled:cursor-not-allowed disabled:opacity-60`}
+              >
+                Direct / Standalone
+              </button>
+            </div>
+          </div>
+
+          {formData.source === "direct" && (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Dues Type <span className="text-rose-600">*</span>
+              </label>
+              <select
+                name="duesTypeId"
+                value={formData.duesTypeId}
+                onChange={handleDuesTypeChange}
+                disabled={Boolean(fee) || duesTypesLoading}
+                required
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800 disabled:bg-slate-100"
+              >
+                <option value="">
+                  {duesTypesLoading
+                    ? "Loading dues types..."
+                    : "Select a dues type"}
+                </option>
+                {duesTypes
+                  .filter(
+                    (type) =>
+                      type.status === "active" ||
+                      String(type._id) === String(formData.duesTypeId),
+                  )
+                  .map((type) => {
+                    const editingTypeId = String(
+                      fee?.duesType?._id || fee?.duesType || "",
+                    );
+                    const usedThisYear =
+                      Boolean(type.usedThisYear) &&
+                      String(type._id) !== editingTypeId;
+                    return (
+                      <option
+                        key={type._id}
+                        value={type._id}
+                        disabled={usedThisYear}
+                      >
+                        {type.name}
+                        {type.status === "archived" ? " (Archived)" : ""}
+                        {usedThisYear ? " - already used this AY" : ""}
+                      </option>
+                    );
+                  })}
+              </select>
+              {!duesTypesLoading && duesTypes.length === 0 && (
+                <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                  No dues types yet.{" "}
+                  {onManageDuesTypes && (
+                    <button
+                      type="button"
+                      onClick={onManageDuesTypes}
+                      className="font-black underline"
+                    >
+                      Create a dues type first
+                    </button>
+                  )}
+                </div>
+              )}
+              <p className="mt-1 text-[11px] font-medium text-slate-500">
+                Direct collections do not need an organization plan or
+                resolution. The adviser still approves the collection.
+              </p>
+            </div>
+          )}
+
+          {formData.source === "resolution" && (
           <div>
             <label className="block font-bold text-slate-700 mb-1">
               Authorizing Resolution{" "}
@@ -561,18 +849,35 @@ export default function FeeModal({
               {planFieldHint}
             </p>
           </div>
+          )}
 
           {/* FEE CATEGORY (FIXED BY THE RESOLUTION'S PLAN PROJECT) */}
           <div>
             <label className="block font-bold text-slate-700 mb-1">
               Fee Category <span className="text-rose-600">*</span>
             </label>
-            <div
-              aria-readonly="true"
-              className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
-            >
-              {categoryDisplay || "Select an adopted resolution first"}
-            </div>
+            {formData.source === "direct" ? (
+              <select
+                name="feeCategory"
+                value={formData.feeCategory}
+                onChange={handleChange}
+                required
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17] bg-white font-medium text-slate-800"
+              >
+                {DIRECT_FEE_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div
+                aria-readonly="true"
+                className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+              >
+                {categoryDisplay || "Select an adopted resolution first"}
+              </div>
+            )}
           </div>
 
           {/* COLLECTION TITLE */}
@@ -583,11 +888,19 @@ export default function FeeModal({
             <input
               type="text"
               name="customFeeName"
-              disabled
-              placeholder="Filled from the dues plan"
+              disabled={formData.source !== "direct"}
+              placeholder={
+                formData.source === "direct"
+                  ? "Collection name"
+                  : "Filled from the dues plan"
+              }
               value={formData.customFeeName}
               onChange={handleChange}
-              className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+              className={
+                formData.source === "direct"
+                  ? "w-full rounded-lg border border-slate-200 px-3 py-2 font-medium text-slate-800 focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
+                  : "w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+              }
             />
           </div>
 
@@ -605,14 +918,56 @@ export default function FeeModal({
                 name="amount"
                 min="0.01"
                 step="0.01"
-                disabled
+                disabled={formData.source !== "direct"}
                 placeholder="0.00"
                 value={formData.amount}
                 onChange={handleChange}
-                className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+                className={
+                  formData.source === "direct"
+                    ? "w-full rounded-lg border border-slate-200 px-3 py-2 font-medium text-slate-800 focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
+                    : "w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+                }
               />
             </div>
           </div>
+          {formData.source === "direct" ? (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Target Audience
+              </label>
+              <select
+                name="targetAudience"
+                value={formData.targetAudience}
+                onChange={handleAudienceChange}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium text-slate-800 focus:outline-none focus:border-[#4A0E17] focus:ring-1 focus:ring-[#4A0E17]"
+              >
+                {AUDIENCE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] font-medium text-slate-500">
+                All Org Officers targets only the officer roster.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Target Audience
+              </label>
+              <div
+                aria-readonly="true"
+                className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-medium text-slate-500"
+              >
+                {resolutionAudience?.targetAudience ||
+                  "Select an adopted resolution first"}
+              </div>
+              <p className="mt-1 text-[11px] font-medium text-slate-500">
+                Follows the selected resolution and cannot be edited.
+              </p>
+            </div>
+          )}
           <div>
             <label className="block font-bold text-slate-700 mb-1">
               Due Date <span className="text-rose-600">*</span>
@@ -751,7 +1106,12 @@ export default function FeeModal({
                 previewLoading ||
                 Boolean(previewError) ||
                 targetMembers.length === 0 ||
-                (!fee && !formData.resolutionId)
+                (!fee &&
+                  formData.source === "resolution" &&
+                  !formData.resolutionId) ||
+                (!fee &&
+                  formData.source === "direct" &&
+                  !formData.duesTypeId)
               }
               className="px-4 py-2 bg-[#4A0E17] hover:bg-[#601520] text-white font-bold rounded-xl transition-all shadow-md hover:shadow-lg cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1.5"
             >

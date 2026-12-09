@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { CheckCircle2, ChevronDown } from "lucide-react";
 import API from "../../api/axios";
 import {
   AUDIENCE_ALL_MEMBERS,
+  AUDIENCE_ORG_OFFICERS,
   buildAudienceGroups,
   composeAudienceLabel,
   matchAudienceMembers,
@@ -17,6 +18,7 @@ import {
 import { buildSourceSuggestions } from "../../util/fundSourceOptions";
 import { countUniqueMembers } from "../../util/memberRoster";
 import { compareFundingToBudget } from "../../util/budgetComparison";
+import { computeSuggestedContribution } from "../../util/contributionSuggestion";
 import {
   getFundSourceBasisClass,
   getFundSources,
@@ -114,6 +116,11 @@ const emptyProposal = {
   duesCollectionCategory: "",
   duesCollectionCategoryLabel: "",
   duesCollectionAmount: "",
+  duesSuggestedRate: 0,
+  duesSuggestedTargetCount: 0,
+  duesSuggestedBudget: 0,
+  duesSuggestedOtherFunding: 0,
+  duesManualOverride: false,
   duesCollectionReason: "",
   duesCollectionReasonOther: "",
 };
@@ -465,6 +472,10 @@ export default function ResolutionModal({
   const [rosterCount, setRosterCount] = useState(null);
   const [rosterMembers, setRosterMembers] = useState([]);
   const attendeesTouchedRef = useRef(false);
+  const duesAmountTouchedRef = useRef(
+    Boolean(Number(resolution?.activityProposal?.duesCollectionAmount) > 0),
+  );
+  const autoDuesRateRef = useRef(0);
   // Fee category that was auto-filled from the linked plan project. Tracking it
   // lets the category follow a new project without overriding a manual choice.
   const autoFeeCategoryRef = useRef("");
@@ -485,6 +496,7 @@ export default function ResolutionModal({
     () => new Set(),
   );
   const [isDuesPlanCollapsed, setIsDuesPlanCollapsed] = useState(false);
+  const [suggestionCollapsed, setSuggestionCollapsed] = useState(false);
   const [collapsedSourceRowIds, setCollapsedSourceRowIds] = useState(
     () => new Set(),
   );
@@ -639,14 +651,20 @@ export default function ResolutionModal({
   // Resolve the secretary's identity: prefer the parent-provided account,
   // otherwise refresh from the session (with a localStorage fallback).
   useEffect(() => {
-    if (currentUser?.name || currentUser?.email) {
-      setSecretaryInfo({
-        name: currentUser.name || "",
-        contact: currentUser.email || "",
-      });
-      return;
-    }
     let isCurrent = true;
+    if (currentUser?.name || currentUser?.email) {
+      const timer = window.setTimeout(() => {
+        if (!isCurrent) return;
+        setSecretaryInfo({
+          name: currentUser.name || "",
+          contact: currentUser.email || "",
+        });
+      }, 0);
+      return () => {
+        isCurrent = false;
+        window.clearTimeout(timer);
+      };
+    }
     API.get("/auth/me")
       .then((response) => {
         if (!isCurrent) return;
@@ -684,8 +702,12 @@ export default function ResolutionModal({
         if (!isCurrent) return;
         setNextResolutionNumber(response?.data?.resolutionNumber || "");
       })
-      .catch(() => {
+      .catch((error) => {
         if (!isCurrent) return;
+        console.warn(
+          "Could not load the next resolution number:",
+          error?.message || error,
+        );
         setNextResolutionNumber("");
       });
     return () => {
@@ -938,15 +960,25 @@ export default function ResolutionModal({
         : rosterMembers.filter(
             (member) => String(member.year || "").trim() === target,
           );
-    return countUniqueMembers(filtered);
+    const eligible = filtered.filter((member) => {
+      const status = String(member?.verificationStatus || "")
+        .trim()
+        .toLowerCase();
+      return status !== "pending" && status !== "rejected";
+    });
+    return countUniqueMembers(eligible);
   };
 
   // The audience columns. Section is intentionally left out for now, so a
   // saved group only carries a program and a year level. A record saved with
   // an older single label is parsed into those two columns.
   const audienceSelection = useMemo(() => {
+    const targetProgram = String(proposal.targetProgram || "").trim();
     const structured = {
-      program: programShortLabel(proposal.targetProgram),
+      program:
+        targetProgram === AUDIENCE_ORG_OFFICERS
+          ? AUDIENCE_ORG_OFFICERS
+          : programShortLabel(targetProgram),
       year: String(proposal.targetYearLevel || "").trim(),
     };
     if (structured.program || structured.year) return structured;
@@ -1022,10 +1054,13 @@ export default function ResolutionModal({
 
   const handleDuesAmountChange = (event) => {
     const value = formatAmountInput(event.target.value);
+    duesAmountTouchedRef.current = true;
+    setSuggestionCollapsed(false);
     clearFieldError("duesCollectionAmount");
     setProposal((current) => ({
       ...current,
       duesCollectionAmount: value,
+      duesManualOverride: parseAmountInput(value) > 0,
     }));
   };
 
@@ -1549,9 +1584,6 @@ export default function ResolutionModal({
     if (fundSourcesForSubmit.length === 0 && !isCollectionOnly) {
       mark("fundSources");
     }
-    if (retainedResolutionFiles.length + newResolutionFiles.length < 1) {
-      mark("resolutionFiles");
-    }
     if (
       !isCollectionOnly &&
       proposal.requestedStartDateTime &&
@@ -1644,6 +1676,11 @@ export default function ResolutionModal({
       proposalType: proposal.proposalType,
       duesCollectionTargetYearLevel:
         proposal.duesCollectionTargetYearLevel || "All",
+      duesSuggestedRate: duesSuggestion.rate,
+      duesSuggestedTargetCount: duesSuggestion.targetCount,
+      duesSuggestedBudget: duesSuggestion.budget,
+      duesSuggestedOtherFunding: duesSuggestion.otherFunding,
+      duesManualOverride: duesIsManuallyAdjusted,
       requestedStartDateTime: toApiDateTime(proposal.requestedStartDateTime),
       requestedEndDateTime: toApiDateTime(proposal.requestedEndDateTime),
       fundSources: normalizedFundSources,
@@ -1847,6 +1884,84 @@ export default function ResolutionModal({
         (duesSource ? duesSource.amount : 0)) *
         100,
     ) / 100;
+
+  const otherFundingTotal =
+    Math.round(
+      editableFundSourceRows.reduce((sum, row) => {
+        const amount = rowAmount(row);
+        return sum + (amount > 0 ? amount : 0);
+      }, 0) * 100,
+    ) / 100;
+  const duesSuggestion = computeSuggestedContribution({
+    budget: expectedProjectBudget,
+    otherFunding: otherFundingTotal,
+    targetCount: proposal.requiresFeeCollection ? expectedAttendeeCount : 0,
+  });
+  const duesSuggestionAvailable =
+    Boolean(proposal.requiresFeeCollection) &&
+    duesSuggestion.budget > 0 &&
+    duesSuggestion.targetCount > 0;
+  const duesSuggestionNeeded =
+    duesSuggestionAvailable && duesSuggestion.rate > 0;
+  const currentDuesRate = duesRatePerStudent;
+  const duesIsManuallyAdjusted =
+    currentDuesRate > 0 &&
+    duesSuggestion.rate > 0 &&
+    Math.abs(currentDuesRate - duesSuggestion.rate) > 0.005;
+
+  useEffect(() => {
+    if (!duesSuggestionAvailable || duesSuggestion.rate <= 0) return undefined;
+    if (duesAmountTouchedRef.current) return undefined;
+    const currentAmount = parseAmountInput(proposal.duesCollectionAmount);
+    if (
+      currentAmount > 0 &&
+      Math.abs(currentAmount - duesSuggestion.rate) < 0.005
+    ) {
+      return undefined;
+    }
+    const isAutoValue =
+      currentAmount === 0 ||
+      Math.abs(currentAmount - autoDuesRateRef.current) < 0.005;
+    if (!isAutoValue) return undefined;
+
+    const timer = window.setTimeout(() => {
+      autoDuesRateRef.current = duesSuggestion.rate;
+      setProposal((current) => ({
+        ...current,
+        duesCollectionAmount: formatAmountValue(duesSuggestion.rate),
+        duesSuggestedRate: duesSuggestion.rate,
+        duesSuggestedTargetCount: duesSuggestion.targetCount,
+        duesSuggestedBudget: duesSuggestion.budget,
+        duesSuggestedOtherFunding: duesSuggestion.otherFunding,
+        duesManualOverride: false,
+      }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    duesSuggestionAvailable,
+    duesSuggestion.rate,
+    duesSuggestion.targetCount,
+    duesSuggestion.budget,
+    duesSuggestion.otherFunding,
+    proposal.duesCollectionAmount,
+  ]);
+
+  const applySuggestedDuesAmount = () => {
+    if (duesSuggestion.rate <= 0) return;
+    duesAmountTouchedRef.current = false;
+    autoDuesRateRef.current = duesSuggestion.rate;
+    setSuggestionCollapsed(true);
+    setProposal((current) => ({
+      ...current,
+      duesCollectionAmount: formatAmountValue(duesSuggestion.rate),
+      duesSuggestedRate: duesSuggestion.rate,
+      duesSuggestedTargetCount: duesSuggestion.targetCount,
+      duesSuggestedBudget: duesSuggestion.budget,
+      duesSuggestedOtherFunding: duesSuggestion.otherFunding,
+      duesManualOverride: false,
+    }));
+    clearFieldError("duesCollectionAmount");
+  };
 
   // Warning-only comparison against the plan project's expected budget.
   const fundingComparison = compareFundingToBudget({
@@ -2397,37 +2512,42 @@ export default function ResolutionModal({
                   </span>
                   <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="text-[10px] font-bold text-slate-500">
-                      Program
+                      Audience
                       <select
                         className={inputClass}
                         name="targetProgram"
                         value={audienceProgram}
                         onChange={handleAudienceSelectChange("program")}
                       >
-                        <option value="">All programs</option>
+                        <option value="">All members</option>
                         {audienceGroups.programs.map((program) => (
                           <option key={program} value={program}>
-                            All {program}
+                            {program}
                           </option>
                         ))}
+                        <option value={AUDIENCE_ORG_OFFICERS}>
+                          Org Officers
+                        </option>
                       </select>
                     </label>
-                    <label className="text-[10px] font-bold text-slate-500">
-                      Year level
-                      <select
-                        className={inputClass}
-                        name="targetYearLevel"
-                        value={audienceYear}
-                        onChange={handleAudienceSelectChange("year")}
-                      >
-                        <option value="">All year levels</option>
-                        {audienceGroups.years.map((year) => (
-                          <option key={year} value={year}>
-                            {year}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {audienceProgram !== AUDIENCE_ORG_OFFICERS && (
+                      <label className="text-[10px] font-bold text-slate-500">
+                        Year level
+                        <select
+                          className={inputClass}
+                          name="targetYearLevel"
+                          value={audienceYear}
+                          onChange={handleAudienceSelectChange("year")}
+                        >
+                          <option value="">All year levels</option>
+                          {audienceGroups.years.map((year) => (
+                            <option key={year} value={year}>
+                              {year}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
                   <span className="mt-1 block text-[10px] font-normal text-slate-500">
                     {audienceTracksRoster ? (
@@ -2773,6 +2893,124 @@ export default function ResolutionModal({
                           </div>
                         </>
                       )}
+                      {duesSuggestionNeeded &&
+                        suggestionCollapsed &&
+                        !duesIsManuallyAdjusted && (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 md:col-span-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-start gap-2">
+                                <CheckCircle2
+                                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                                  aria-hidden="true"
+                                />
+                                <div>
+                                  <p className="text-[10px] font-black uppercase tracking-wide text-emerald-800">
+                                    Suggested amount applied
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] font-semibold text-emerald-900">
+                                    {formatPeso(duesSuggestion.rate)} per
+                                    student | Projected{" "}
+                                    {formatPeso(duesSuggestion.projected)}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSuggestionCollapsed(false)}
+                                className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                              >
+                                Show details
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      {duesSuggestionNeeded &&
+                        (!suggestionCollapsed || duesIsManuallyAdjusted) && (
+                        <div className="rounded-lg border border-[#D4AF37]/40 bg-[#FFF8E1] px-3 py-3 md:col-span-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <p className="text-[9px] font-black uppercase tracking-wide text-[#7A610D]">
+                                Suggested Contribution
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-slate-600">
+                                Based on the approved plan budget and the
+                                target students.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={applySuggestedDuesAmount}
+                              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                            >
+                              Use suggested amount
+                            </button>
+                          </div>
+                          <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] text-slate-600 sm:grid-cols-4">
+                            <div>
+                              Plan budget
+                              <span className="mt-0.5 block font-black text-slate-800">
+                                {formatPeso(duesSuggestion.budget)}
+                              </span>
+                            </div>
+                            <div>
+                              Other funding
+                              <span className="mt-0.5 block font-black text-slate-800">
+                                {formatPeso(duesSuggestion.otherFunding)}
+                              </span>
+                            </div>
+                            <div>
+                              Target students
+                              <span className="mt-0.5 block font-black text-slate-800">
+                                {duesSuggestion.targetCount}
+                              </span>
+                            </div>
+                            <div>
+                              Suggested / student
+                              <span className="mt-0.5 block font-black text-[#4A0E17]">
+                                {formatPeso(duesSuggestion.rate)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-semibold text-slate-600">
+                            <span>
+                              Required from students:{" "}
+                              {formatPeso(duesSuggestion.required)}
+                            </span>
+                            <span>
+                              Projected:{" "}
+                              {formatPeso(duesSuggestion.projected)}
+                            </span>
+                            {duesSuggestion.surplus > 0 && (
+                              <span>
+                                Surplus:{" "}
+                                {formatPeso(duesSuggestion.surplus)}
+                              </span>
+                            )}
+                          </div>
+                          {duesIsManuallyAdjusted && (
+                            <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] font-semibold text-amber-800">
+                              Manually adjusted. The suggested amount is{" "}
+                              {formatPeso(duesSuggestion.rate)} per student.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {proposal.requiresFeeCollection &&
+                        duesSuggestionAvailable &&
+                        duesSuggestion.rate <= 0 && (
+                          <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] font-semibold text-emerald-800 md:col-span-2">
+                            The approved budget is already covered by other
+                            funding sources. No student collection is needed.
+                          </p>
+                        )}
+                      {proposal.requiresFeeCollection &&
+                        !duesSuggestionAvailable && (
+                          <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-500 md:col-span-2">
+                            Set the expected attendees and link the resolution
+                            to a plan project with a budget to compute a
+                            suggested contribution.
+                          </p>
+                        )}
                     </div>
                     <p className="mt-2 text-[10px] font-normal text-slate-500">
                       This amount will be used when the dues collection is
@@ -3514,16 +3752,15 @@ export default function ResolutionModal({
                 <div>
                   <label className={labelClass}>
                     Resolution Attachments{" "}
-                    <span className="text-rose-600">*</span>
+                    <span className="font-normal text-slate-400">
+                      (Optional)
+                    </span>
                     <input
                       type="file"
                       multiple
                       accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg"
                       onChange={(event) => handleFiles(event, "resolution")}
-                      className={withFieldError(
-                        "resolutionFiles",
-                        `${inputClass} file:mr-3 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white`,
-                      )}
+                      className={`${inputClass} file:mr-3 file:rounded-md file:border-0 file:bg-[#4A0E17] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white`}
                     />
                   </label>
                   {renderFileList(
@@ -3557,7 +3794,7 @@ export default function ResolutionModal({
               </div>
               <p className="mt-1.5 text-[10px] text-slate-500">
                 PDF, DOCX, XLSX, PNG, JPG, or JPEG. Up to 5 files per group, 10
-                MB each.
+                MB each. Both attachment groups are optional.
               </p>
             </section>
           </div>

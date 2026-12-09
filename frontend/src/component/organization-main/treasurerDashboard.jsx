@@ -26,8 +26,6 @@ import {
   isPeriodReadOnly,
 } from "../../util/academicPeriod";
 import CashPaymentModal from "./CashPaymentModal";
-import { ActivityPlanIcon } from "./organizationDocumentIcons";
-import OrganizationDocumentWorkspace from "./organizationDocumentWorkspace";
 import MeetingList from "./meetingList";
 import EWalletSettings from "./eWalletSettings";
 import { useUnreadMeetings } from "../../util/useUnreadMeetings";
@@ -606,7 +604,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     setActiveTab(tab);
     if (tab === "meetings") markAllViewed();
     if (tab === "fees") markNotificationsSeen("dues");
-    if (tab === "activity-plan") markNotificationsSeen("activityPlan");
     if (tab === "budgets") refreshPlanStatus();
   };
 
@@ -1606,21 +1603,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               <span>Meetings</span>
               <NavCountBadge count={unreadMeetingCount} />
             </button>
-
-            <button
-              onClick={() => selectTab("activity-plan")}
-              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all text-left cursor-pointer ${
-                activeTab === "activity-plan"
-                  ? "bg-[#601520] text-[#D4AF37] font-semibold border-l-4 border-[#D4AF37] shadow-md"
-                  : "text-rose-100/80 hover:bg-[#58111A] hover:text-white"
-              }`}
-            >
-              <ActivityPlanIcon
-                className={`w-4 h-4 ${activeTab === "activity-plan" ? "text-[#D4AF37]" : "text-rose-200/60"}`}
-              />
-              <span>Organization Plan</span>
-              <NavCountBadge count={notificationCounts.activityPlan} />
-            </button>
           </nav>
         </div>
 
@@ -1712,13 +1694,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
               label: "Meetings",
               icon: <MeetingIcon />,
               count: unreadMeetingCount > 0 ? unreadMeetingCount : undefined,
-            },
-            {
-              id: "activity-plan",
-              label: "Organization Plan",
-              shortLabel: "Org Plan",
-              icon: <ActivityPlanIcon />,
-              count: notificationCounts.activityPlan,
             },
           ]}
         />
@@ -3023,14 +2998,6 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
           )}
 
           {activeTab === "meetings" && <MeetingList />}
-
-          {activeTab === "activity-plan" && (
-            <OrganizationDocumentWorkspace
-              documentType="Activity Plan"
-              canSubmit={false}
-              academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester}`}
-            />
-          )}
         </main>
       </div>
 

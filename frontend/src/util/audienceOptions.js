@@ -6,6 +6,9 @@ import { SIGNATORY_ROLES } from "./memberRoster.js";
 
 export const AUDIENCE_ALL_MEMBERS = "All org members";
 
+// Special audience group that targets the organization's officers only.
+export const AUDIENCE_ORG_OFFICERS = "All Org Officers";
+
 // Older resolutions stored this literal for the all-members audience. It is
 // still read as all members so existing records keep working.
 export const AUDIENCE_LEGACY_ALL_MEMBERS = "Org Members Only";
@@ -75,6 +78,11 @@ const rosterMembers = (roster) =>
     (member) => !SIGNATORY_ROLES.includes(member?.role),
   );
 
+const isOfficerMember = (member) => {
+  const role = trimValue(member?.role);
+  return Boolean(role) && keyOf(role) !== "member";
+};
+
 // The options for each column, cascading from the selection above it. Program
 // options always list the whole roster; year options follow the chosen
 // program; section options follow the chosen program and year.
@@ -132,6 +140,8 @@ export const composeAudienceLabel = (selection = {}) => {
   const year = trimValue(selection.year);
   const section = trimValue(selection.section);
 
+  if (program === AUDIENCE_ORG_OFFICERS) return AUDIENCE_ORG_OFFICERS;
+
   const base =
     program && year
       ? `${program} ${year}`
@@ -153,6 +163,16 @@ export const parseAudienceSelection = (label, roster = []) => {
   if (!text) return null;
   if (isAllMembersLabel(text)) {
     return { program: "", year: "", section: "" };
+  }
+  if (
+    keyOf(text) === keyOf(AUDIENCE_ORG_OFFICERS) ||
+    keyOf(text) === "officers" ||
+    keyOf(text) === "org officers" ||
+    keyOf(text) === "all org officer" ||
+    keyOf(text) === "all oo" ||
+    keyOf(text) === "oo"
+  ) {
+    return { program: AUDIENCE_ORG_OFFICERS, year: "", section: "" };
   }
 
   const yearOnly = text.match(/^(.+?)\s+only$/i);
@@ -211,6 +231,10 @@ export const matchAudienceMembers = (roster = [], selection = {}) => {
   const program = trimValue(selection.program);
   const year = trimValue(selection.year);
   const section = trimValue(selection.section);
+
+  if (program === AUDIENCE_ORG_OFFICERS) {
+    return rosterMembers(roster).filter(isOfficerMember);
+  }
 
   return rosterMembers(roster).filter((member) => {
     if (program && !sameValue(memberProgramLabel(member), program)) {

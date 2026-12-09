@@ -185,6 +185,7 @@ For non-institutional emails, the same email explains that membership is pending
 - The card shows **Not yet available**, **X pending**, **Cleared**, or **Unavailable**.
 - Click the card to open Digital Clearance.
 - Requirements are satisfied when the related collection is paid and verified.
+- The clearance PDF can only be downloaded once every requirement is completed. Until then, the download button stays disabled and the screen shows the pending requirements.
 
 ### 4.5 History
 
@@ -313,8 +314,12 @@ Meetings are created by the president, not the secretary. The secretary can view
    - Target audience
    - Budget and fund sources
    - Project lead and contact
-6. Attach the resolution document.
+6. Attach the resolution document if needed. Both resolution and proposal attachments are optional.
 7. Save as draft, then submit.
+
+For resolutions with a dues collection, the form suggests a per-student amount based on the approved plan budget and the eligible target students. The suggestion is editable; the amount you enter is the one saved.
+
+Target audience options include **All members**, program groups such as **BSIT** or **BSIS**, and **All Org Officers**. All Org Officers targets only the officer roster.
 
 Resolution chain:
 
@@ -433,18 +438,20 @@ Rules:
 
 ### 7.3 Dues collections
 
-Collections come from an adopted resolution with a complete dues plan.
+Collections can come from an adopted resolution or from a direct/standalone dues type created by the organization leader.
 
-| Field | Source |
-|---|---|
-| Title | Resolution dues plan |
-| Category | Resolution dues plan |
-| Amount | Resolution dues plan |
-| Target year level | Resolution dues plan or selection |
-| Due date | Treasurer |
-| Requires clearance | Treasurer |
+| Field | Resolution collection | Direct collection |
+|---|---|---|
+| Title | Resolution dues plan | Dues type or override |
+| Category | Resolution dues plan | Dues type or override |
+| Amount | Resolution dues plan | Dues type default or override |
+| Target audience | Resolution audience | Dues type default or override |
+| Due date | Treasurer | Treasurer |
+| Requires clearance | Treasurer | Dues type default or override |
 
-The adviser must approve a collection before students can pay.
+Direct dues types are org-wide and valid for the whole year, not per semester. Manage them in **Dues Collection > Manage Dues Types**. A dues type can be added, archived, or restored. It cannot be edited after it is created, and it cannot be deleted; archive it instead. A confirmation warns about this when saving, and also notes that a collection cannot be edited once the adviser approves it. Amounts are shown with comma separators and two decimals. The default target audience choices are All members, BSIT, BSIS, and All Org Officers. A dues type can fund only one direct collection per academic year; types already used this year appear disabled in the collection form to avoid duplicates. The adviser must approve a collection before students can pay.
+
+For a resolution-based collection, the target audience follows the adopted resolution and stays read-only. A collection-only resolution targets all members for its dues year.
 
 ### 7.4 Payment verification
 
@@ -730,6 +737,7 @@ See [7.6 Reports](#76-reports).
 - Paper size: A4.
 - 300 DPI.
 - Two copies: student copy and organization copy.
+- Download is available only when the student is cleared. Incomplete clearances show a progress preview but cannot be downloaded.
 
 ### 14.4 CSV export
 

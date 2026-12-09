@@ -32,6 +32,16 @@ const feeSchema = new mongoose.Schema(
       type: String,
       required: [true, "Semester is required"],
     },
+    targetAudience: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    targetProgram: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     targetYearLevel: {
       type: String,
       enum: [
@@ -150,6 +160,21 @@ const feeSchema = new mongoose.Schema(
       requestedAt: Date,
       requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     },
+    // Where the collection came from. Resolution-based collections keep the
+    // existing authorization rules; direct collections are created by the
+    // organization leader from a configured dues type.
+    source: {
+      type: String,
+      enum: ["resolution", "direct"],
+      default: "resolution",
+      index: true,
+    },
+    duesType: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "DuesCollectionType",
+      default: null,
+      index: true,
+    },
     // The adopted resolution that authorizes this fee drive. Kept optional at
     // the schema level so legacy fees remain valid on save(); enforced for new
     // documents via the isNew hook below and in the controller.
@@ -169,9 +194,20 @@ feeSchema.index({ org: 1, status: 1, dueDate: 1 });
 feeSchema.index({ org: 1, "targetMembers.member": 1 });
 feeSchema.index({ org: 1, "targetMembers.student": 1 });
 feeSchema.index({ org: 1, resolution: 1 });
+feeSchema.index({ org: 1, duesType: 1 });
 
-feeSchema.pre("validate", function requireResolutionForNewFees() {
-  if (this.isNew && !this.resolution) {
+feeSchema.pre("validate", function requireAuthorizationForNewFees() {
+  if (!this.isNew) return;
+  if (this.source === "direct") {
+    if (!this.duesType) {
+      this.invalidate(
+        "duesType",
+        "Select a dues type before creating a direct collection.",
+      );
+    }
+    return;
+  }
+  if (!this.resolution) {
     this.invalidate(
       "resolution",
       "An adopted resolution is required to create a fee drive.",

@@ -220,6 +220,13 @@ const activityProposalSchema = new mongoose.Schema(
       default: "",
     },
     duesCollectionAmount: { type: Number, min: 0, default: 0 },
+    // Snapshot of the suggested contribution shown while drafting. The actual
+    // collection amount stays in duesCollectionAmount and remains editable.
+    duesSuggestedRate: { type: Number, min: 0, default: 0 },
+    duesSuggestedTargetCount: { type: Number, min: 0, default: 0 },
+    duesSuggestedBudget: { type: Number, min: 0, default: 0 },
+    duesSuggestedOtherFunding: { type: Number, min: 0, default: 0 },
+    duesManualOverride: { type: Boolean, default: false },
     duesCollectionTargetYearLevel: {
       type: String,
       enum: ["All", "1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year+"],

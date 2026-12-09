@@ -36,11 +36,22 @@ if (import.meta.env.VITE_SOCKET_URL) {
   }
 }
 
+// Firefox resolves localhost to ::1 first. Use 127.0.0.1 for a local socket
+// URL so it connects to the IPv4 API listener directly.
+const resolvedSocketUrl = socketUrl.replace(
+  /^http:\/\/localhost(?=[:/]|$)/,
+  "http://127.0.0.1",
+);
+
 // 3. Initialize the socket connection
-export const realtimeSocket = io(socketUrl, {
+export const realtimeSocket = io(resolvedSocketUrl, {
   autoConnect: true,
   withCredentials: true,
-  // CRITICAL FOR RENDER: Put "websocket" first and REMOVE "polling".
-  // Render's load balancers will drop or fail HTTP polling upgrades.
-  transports: ["websocket"],
+  // Start with HTTP polling so Firefox and restrictive proxies can connect
+  // during the initial page load, then upgrade to WebSocket when available.
+  transports: ["polling", "websocket"],
+});
+
+realtimeSocket.on("connect_error", (error) => {
+  console.warn("Realtime socket connection failed:", error?.message || error);
 });

@@ -86,13 +86,21 @@ router.get("/advisers", protect, authorize("admin"), async (req, res) => {
 router.get("/academic-periods", protect, async (req, res) => {
   try {
     const organizationId = req.user?.organization;
-    if (!organizationId) {
+    const isGlobalPeriodViewer = ["admin", "director"].includes(
+      String(req.user?.role || ""),
+    );
+    if (!organizationId && !isGlobalPeriodViewer) {
       return res
         .status(400)
         .json({ message: "Organization context is required." });
     }
 
     const activePeriod = await getCurrentAcademicPeriod();
+    const feeMatch = organizationId ? { org: organizationId } : {};
+    const transactionMatch = organizationId
+      ? { organization: organizationId }
+      : {};
+    const documentMatch = organizationId ? { org: organizationId } : {};
     const groupByPeriod = (collection, match) =>
       collection.aggregate([
         { $match: match },
@@ -108,10 +116,10 @@ router.get("/academic-periods", protect, async (req, res) => {
       ]);
 
     const [feeGroups, transactionGroups, documentGroups] = await Promise.all([
-      groupByPeriod(Fee, { org: organizationId }),
-      groupByPeriod(Transaction, { organization: organizationId }),
+      groupByPeriod(Fee, feeMatch),
+      groupByPeriod(Transaction, transactionMatch),
       OrganizationDocument.aggregate([
-        { $match: { org: organizationId } },
+        { $match: documentMatch },
         {
           $group: {
             _id: {

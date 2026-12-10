@@ -9,6 +9,8 @@ import NavCountBadge from "../component/navCountBadge";
 import MobileTabBar from "../component/mobileTabBar";
 import { useRealtimeRefresh } from "../util/useRealtimeRefresh";
 import { useNotificationBadges } from "../util/useNotificationBadges";
+import { useActiveAcademicPeriod } from "../util/useActiveAcademicPeriod";
+import { formatAcademicPeriod } from "../util/academicPeriod";
 
 const DashboardIcon = ({ className = "w-4 h-4" }) => (
   <svg
@@ -83,6 +85,7 @@ export default function DirectorDashboard() {
   const [user, setUser] = useState(null);
   const [resolutions, setResolutions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const activePeriod = useActiveAcademicPeriod();
   const [resolutionActionId, setResolutionActionId] = useState("");
   const [notice, setNotice] = useState("");
   const { counts: notificationCounts, markSeen: markNotificationsSeen } =
@@ -277,9 +280,14 @@ export default function DirectorDashboard() {
                 </p>
               </div>
             </div>
-            <span className="shrink-0 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
-              All Organizations
-            </span>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              <span className="px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
+                All Organizations
+              </span>
+              <span className="px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#7A610D] text-[11px] font-bold tracking-tight">
+                {formatAcademicPeriod(activePeriod)}
+              </span>
+            </div>
           </div>
         </header>
 
@@ -422,6 +430,7 @@ export default function DirectorDashboard() {
                 }
                 reviewRole="director"
                 canSubmit={false}
+                academicPeriodKey={`${activePeriod.academicYear}:${activePeriod.semester || ""}`}
               />
             </div>
           )}

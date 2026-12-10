@@ -12,7 +12,7 @@ const {
   reviewFee,
   archiveFee,
   restoreFee,
-  deleteFee,
+  closeFee,
 } = require("../controllers/feeController");
 const {
   listCollectibleFees,
@@ -82,6 +82,6 @@ router.patch("/:id/review", protect, authorize("adviser"), reviewFee);
 
 router.patch("/:id/archive", protect, authorize("org_admin"), archiveFee);
 router.patch("/:id/restore", protect, authorize("org_admin"), restoreFee);
-router.delete("/:id", protect, authorize("org_admin"), deleteFee);
+router.patch("/:id/close", protect, authorize("org_admin"), closeFee);
 
 module.exports = router;

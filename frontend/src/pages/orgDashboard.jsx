@@ -765,23 +765,30 @@ export default function OrgDashboard() {
     }
   };
 
-  const handleDeleteFee = async (fee) => {
+  const handleCloseFee = async (fee) => {
     const confirmed = await confirmDialog({
-      title: "Delete archived collection?",
+      title: "Close this dues collection?",
       message:
-        "Permanently delete this archived collection and its linked payment records?",
-      confirmLabel: "Delete",
-      tone: "danger",
+        "Closing stops new payments and grays out this collection, but every student payment record stays for audit.\n\nThis cannot be undone.",
+      confirmLabel: "Close collection",
+      cancelLabel: "Cancel",
+      tone: "warning",
     });
     if (!confirmed) return;
     try {
-      await API.delete(`/fees/${fee._id}`);
+      const response = await API.patch(`/fees/${fee._id}/close`);
+      const closed = response.data?.data || response.data;
       setFeeDrives((current) =>
-        current.filter((item) => item._id !== fee._id),
+        current.map((item) =>
+          item._id === fee._id ? { ...item, ...closed } : item,
+        ),
       );
-      showToast("Archived collection permanently deleted.", "success");
+      showToast(
+        "Dues collection closed. Payment records are kept for audit.",
+        "success",
+      );
     } catch (err) {
-      showToast(err.message || "Failed to delete archived collection.", "error");
+      showToast(err.message || "Failed to close dues collection.", "error");
     }
   };
 
@@ -1871,7 +1878,7 @@ export default function OrgDashboard() {
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
                     {feeView === "archived"
-                      ? "Collections you archive will be stored here and can be restored anytime."
+                      ? "Collections you archive will be stored here and can be restored or closed."
                       : "Create the first collection. It will be sent for adviser approval."}
                   </p>
                 </div>
@@ -1893,7 +1900,11 @@ export default function OrgDashboard() {
                     return (
                     <div
                       key={cardFeeId}
-                      className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-3"
+                      className={`rounded-2xl border p-5 shadow-xs space-y-3 ${
+                        fee.status === "closed"
+                          ? "border-slate-200 bg-slate-100/80 opacity-80"
+                          : "border-slate-200/80 bg-white"
+                      }`}
                     >
                       <div className="flex flex-col gap-2">
                         <h4 className="text-sm font-bold leading-snug text-[#4A0E17]">
@@ -2135,7 +2146,11 @@ export default function OrgDashboard() {
                                     Edit
                                   </button>
                                 )}
-                              {!fee.treasurerArchived ? (
+                              {fee.status === "closed" ? (
+                                <span className="rounded-lg border border-slate-300 bg-slate-200/70 px-3 py-1.5 text-xs font-bold text-slate-600">
+                                  Closed · kept for audit
+                                </span>
+                              ) : !fee.treasurerArchived ? (
                                 <button
                                   type="button"
                                   onClick={() => handleArchiveFee(fee)}
@@ -2154,10 +2169,10 @@ export default function OrgDashboard() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteFee(fee)}
-                                    className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-50"
+                                    onClick={() => handleCloseFee(fee)}
+                                    className="rounded-lg border border-slate-300 bg-slate-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
                                   >
-                                    Delete
+                                    Close
                                   </button>
                                 </>
                               )}

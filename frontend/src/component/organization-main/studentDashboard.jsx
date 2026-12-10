@@ -3034,7 +3034,11 @@ export default function StudentDashboard({ user: propsUser }) {
                     return (
                       <article
                         key={fee._id}
-                        className="bg-slate-50/60 p-5 rounded-2xl border border-slate-200/80 hover:border-[#D4AF37] transition-all space-y-4"
+                        className={`p-5 rounded-2xl border transition-all space-y-4 ${
+                          fee.status === "closed"
+                            ? "border-slate-200 bg-slate-100/80 opacity-80"
+                            : "border-slate-200/80 bg-slate-50/60 hover:border-[#D4AF37]"
+                        }`}
                       >
                         {/* Header & Price */}
                         <div className="flex items-start justify-between gap-3">
@@ -3046,6 +3050,11 @@ export default function StudentDashboard({ user: propsUser }) {
                               {fee.requiresClearance && (
                                 <span className="rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-emerald-800">
                                   Clearance
+                                </span>
+                              )}
+                              {fee.status === "closed" && (
+                                <span className="rounded-md border border-slate-300 bg-slate-200/70 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-slate-600">
+                                  Closed
                                 </span>
                               )}
                             </div>
@@ -3134,9 +3143,11 @@ export default function StudentDashboard({ user: propsUser }) {
                               : latestPayment?.status ===
                                   "PENDING_MANUAL_REVIEW"
                                 ? "Pending review"
-                                : fee.status !== "active"
-                                  ? "Collection expired"
-                                  : "Pay Now"}
+                                : fee.status === "closed"
+                                  ? "Closed"
+                                  : fee.status !== "active"
+                                    ? "Collection expired"
+                                    : "Pay Now"}
                           </button>
                         </div>
                       </article>

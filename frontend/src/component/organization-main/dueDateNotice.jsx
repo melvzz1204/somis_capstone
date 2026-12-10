@@ -10,6 +10,7 @@ const TONE_CLASSES = {
 export default function DueDateNotice({ fee, paid = false, className = "" }) {
   if (!fee || paid) return null;
   if (fee.treasurerArchived) return null;
+  if (fee.status === "closed") return null;
   if (fee.status && fee.status !== "active") return null;
 
   const notice = getDueDateNotice(fee.dueDate);

@@ -1,62 +1,129 @@
-# Student Account: organization-only program dropdown
+# Dues collections: replace Delete with Close
 
-## Context
+## Goal
 
-The student Account tab currently builds the Program / Course options from the distinct `program` values in the organization roster for parent organizations. CICSSO (`6ab76d6b4749cf56183be802`) is a parent organization under the College of Information and Computing Sciences, and the public `GET /api/v1/colleges` response shows that CICS has exactly 3 catalog programs:
+Replace the permanent Delete action for archived dues collections with a terminal **Close** action. Closing keeps the collection and every payment record for audit, grays the card in staff and student views, stops new payments, and removes the collection from clearance requirements.
 
-- BS Information Technology
-- BS Computer Science
-- BS Information Systems
+## Decisions
 
-The roster has more distinct program strings, so the dropdown shows 5 entries. The extra values are roster `memberorganizations.program` values, not college catalog entries.
+- Close sets the existing `status: "closed"` and keeps the Fee document.
+- Existing `Payment`, `Transaction`, and `StudentFeeArchive` rows are never deleted by Close.
+- Close also sets `treasurerArchived: true` so the collection stays in the Archived tab.
+- Closed is terminal in this change: no Restore, no Edit, no Delete, no new payments.
+- Closed collections no longer block clearance.
+- Archive and Restore remain available for archived collections that are not closed.
+- The permanent Delete route and all Delete buttons are removed from the dues collection flow.
 
-Decision: for parent and suborganizations, the organization's college catalog is the authoritative program list. Roster variants must not appear in the student Account dropdown.
+## Data model
 
-## Implementation tasks
+`backend/src/models/Fee.js`
 
-1. `frontend/src/component/organization-main/studentDashboard.jsx` (`AccountPanel`)
-   - Keep the existing `organization` and `programOptions` props.
-   - Resolve the source list in this priority order:
-     1. **Class organization** with `organization.program`: use only that program.
-     2. **Parent or suborganization** whose `organization.college` matches a college by `code` or `name` (case-insensitive): use that college's `programs[].name` values.
-     3. **Fallback** when no college matches: use the distinct roster `programOptions`.
-     4. **Final fallback**: use only the student's current `form.program` and render the text input.
-   - Add the student's current program only when it is not already in the source list (compare case-insensitively and trimmed).
-   - Deduplicate the source list case-insensitively.
-   - Keep `useProgramSelect` true when the source has more than one option, a class program exists, or a matching college exists. Otherwise render the existing text input.
-   - Update the helper text:
-     - Class: "Program for this class organization."
-     - College catalog: "Programs offered by your organization's college."
-     - Roster fallback: "Programs currently in your organization."
-     - No source: "Type your program."
-   - Leave section prefixing, section suggestions, avatar, lock behavior, and save payload unchanged.
+- Add:
+  - `closedAt: Date`
+  - `closedBy: { type: ObjectId, ref: "User" }`
+- Keep the existing `status` enum and `treasurerArchived` field.
 
-2. Parent dashboard (`StudentDashboard`)
-   - Keep `accountProgramOptions` derived from the roster as the fallback source only.
-   - Continue passing `organization` and `programOptions` to `AccountPanel`.
+## Backend
 
-3. Backend
-   - No change. `updateStudentAccount` already syncs `profile.college` from the selected catalog program.
+`backend/src/controllers/feeController.js`
 
-## Expected result
+1. Add `closeFee`:
+   - Find the fee by `_id` and `req.user.organization`.
+   - Return 404 when missing.
+   - Return 409 when already closed.
+   - Set `status = "closed"`, `treasurerArchived = true`, `closedAt = new Date()`, `closedBy = req.user._id`.
+   - Save, call `markDuesSeen(req.user._id)`, return `{ success: true, message: "Dues collection closed. Payment records are kept for audit.", data: fee }`.
+2. Remove `deleteFee` and its export.
+3. `archiveFee`: reject a fee that is already closed with 409.
+4. `restoreFee`: reject a closed fee with 409 "Closed collections cannot be restored." Keep restore for non-closed archived fees.
+5. `updateFee`: reject closed and archived collections.
+6. `updateFeeDueDate`: reject closed collections in addition to the existing archived check.
+7. `reviewFee`: reject closed and archived collections.
+8. `getFees`:
+   - Member view: change `query.status` to include `"closed"` so students still see the grayed card and their payment history.
+   - Staff archived view: closed fees are returned through the existing `includeArchived=true` path.
+9. `getClearanceFees`: add `status: { $ne: "closed" }` to the fee query.
+10. `createFee` and `createDirectFee` duplicate-collection guard: treat `closed` like `archived` in the `status` exclusion so a replacement collection can be created for the same dues type and academic year. The closed collection remains for audit.
 
-- CICSSO Account tab shows exactly **BS Information Technology**, **BS Computer Science**, and **BS Information Systems**.
-- A student whose current program is a legacy value not in the catalog sees that one extra current option so their saved data is not lost.
-- Class organizations show only their class program.
-- Organizations whose college is not in the catalog fall back to roster programs, then to a text input.
+`backend/src/routes/feeRoutes.js`
+
+- Add `PATCH /:id/close`, protected and `authorize("org_admin")`.
+- Remove `DELETE /:id` and the `deleteFee` import.
+
+No changes needed for payment creation because the existing queries already require `status: "active"`:
+
+- `paymentController.createPayment`
+- `paymentController.createBulkPayment`
+- `paymentController.recordBulkCashPayments`
+- `paymentController.recordStudentBulkCashPayments`
+- `paymentController.recordCashPayment`
+- `classCollectionController.listCollectibleFees`
+- `classCollectionController.recordClassPayment`
+
+Also already handled:
+
+- `feeTargetSync.addMemberToActiveFees` and `removeMemberFromFeeTargets` exclude closed.
+- `getBorrowingSources` and `isBorrowingSourceEligible` exclude closed.
+- `verifyBatchPdf` may still verify payments created before close. Keep that for audit.
+
+## Frontend
+
+`frontend/src/pages/orgDashboard.jsx`
+
+- Replace `handleDeleteFee` with `handleCloseFee`:
+  - Confirm with `confirmDialog`.
+  - Message: closing stops new payments and grays the collection, but keeps payment records for audit.
+  - Confirm label: "Close collection", tone: "warning".
+  - Call `PATCH /fees/:id/close`, update the fee in state, show a success toast.
+- Archived card actions:
+  - Non-closed archived fee: show **Restore** and **Close**.
+  - Closed fee: no Restore, Close, Edit, Delete, or due-date action.
+- Card styling: when `fee.status === "closed"`, apply a grayed style such as `bg-slate-100/80 opacity-80` and show the existing **Closed** status badge.
+- Remove the Delete handler and button.
+- Update the archived empty-state text to mention closed collections instead of deletion.
+
+`frontend/src/component/organization-main/treasurerDashboard.jsx`
+
+- Replace `handleDeleteFee` with the same close flow and confirmation.
+- Archived non-closed card: Restore and Close.
+- Closed card: grayed, "Closed" badge, no actions.
+- Remove the Delete handler and button.
+
+`frontend/src/component/organization-main/studentDashboard.jsx`
+
+- Member dues card:
+  - If `fee.status === "closed"`, apply grayed card styling and add a **Closed** badge.
+  - Pay button label becomes **Closed** and stays disabled. `canPay` already requires `status === "active"`.
+  - Keep the payment tracker and payment history visible for audit.
+- `activeFeeCount` and `bulkEligibleFees` already ignore non-active fees. No change.
+- Closed fees must not trigger due-date reminders or unpaid prompts.
+
+`frontend/src/component/organization-main/dueDateNotice.jsx`
+
+- Return `null` when `fee.status === "closed"` in addition to `treasurerArchived`.
 
 ## Validation
 
-- Run `cd frontend; npm run build`.
-- Run ESLint on `studentDashboard.jsx`; only the existing unrelated `useEffect` warning is expected.
-- Manual checks:
-  1. Open a CICSSO student Account tab and count the Program options. Expected: 3, or 3 plus one legacy current value.
-  2. Open a class organization student and confirm only the class program appears.
-  3. Test an organization with a college not present in `colleges` and confirm the roster fallback still works.
-  4. Save a program and confirm the profile and roster update as before.
+- Backend:
+  - Add tests for `closeFee` state changes, payment retention, and the 409 responses for already closed, edit, restore, and review.
+  - Add a test that `getClearanceFees` excludes a closed collection.
+  - Add a test that a closed collection does not block creating a replacement collection for the same dues type and academic year.
+  - Run `cd backend; npm test`.
+- Frontend:
+  - Run `cd frontend; npm run build`.
+  - Run ESLint on `orgDashboard.jsx`, `treasurerDashboard.jsx`, `studentDashboard.jsx`, and `dueDateNotice.jsx`.
+- Manual:
+  1. Archive a collection, click Close, confirm. Card stays in the Archived tab, is grayed, and shows Closed.
+  2. Confirm the Fee, Payment, Transaction, and StudentFeeArchive records still exist.
+  3. Open the student dues list. Closed collection appears grayed with no Pay action.
+  4. Confirm the closed collection is absent from the clearance list.
+  5. Confirm closed fees cannot be restored, edited, reviewed, or paid through the API.
+  6. Confirm a non-closed archived collection can still be restored.
+  7. Confirm a replacement collection can be created for the same dues type and academic year.
 
 ## Risks and out of scope
 
-- Matching relies on `organization.college` containing the college name or code. Unknown values fall back to roster programs.
-- Roster program values may still be inconsistent in member lists; cleaning that data is out of scope.
-- Adding an explicit `organization.programs` list is out of scope. The college catalog is the chosen source.
+- Closing is terminal. Reopening a closed collection is out of scope.
+- Existing clients or scripts that call `DELETE /fees/:id` will receive 404 after the route is removed.
+- Closed collections remain in reports and audit views.
+- If reopening is needed later, add an explicit Reopen action with its own confirmation and audit fields.

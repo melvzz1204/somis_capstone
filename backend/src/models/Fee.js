@@ -111,6 +111,14 @@ const feeSchema = new mongoose.Schema(
       enum: ["active", "archived", "closed"],
       default: "active",
     },
+    // Closing is terminal and keeps the collection for audit. It stops new
+    // payments but never deletes payments, transactions, or archive rows.
+    closedAt: Date,
+    closedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
     // President-only organization view state. This must not hide the fee from students.
     treasurerArchived: {
       type: Boolean,

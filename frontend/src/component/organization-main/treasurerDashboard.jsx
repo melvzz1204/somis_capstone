@@ -320,7 +320,7 @@ function FeeCard({
   openEditFeeModal,
   handleArchiveFee,
   handleRestoreFee,
-  handleDeleteFee,
+  handleCloseFee,
   readOnly = false,
   onViewRejection,
 }) {
@@ -379,11 +379,13 @@ function FeeCard({
                     : "bg-rose-50 text-rose-700 border-rose-200"
               }`}
             >
-              {fee.treasurerArchived
-                ? "Archived"
-                : fee.status === "active"
-                  ? "Active"
-                  : "Expired"}
+              {fee.status === "closed"
+                ? "Closed"
+                : fee.treasurerArchived
+                  ? "Archived"
+                  : fee.status === "active"
+                    ? "Active"
+                    : "Expired"}
             </span>
             <span
               className={`text-[10px] font-bold px-2 py-1 rounded-lg border ${approval.className}`}
@@ -523,7 +525,11 @@ function FeeCard({
               </button>
               {!readOnly && (
                 <div className="flex items-center gap-2">
-                  {!fee.treasurerArchived ? (
+                  {fee.status === "closed" ? (
+                    <span className="rounded-lg border border-slate-300 bg-slate-200/70 px-2.5 py-1.5 text-xs font-bold text-slate-600">
+                      Closed · kept for audit
+                    </span>
+                  ) : !fee.treasurerArchived ? (
                     <>
                       {Number(fee.paidMemberCount || 0) === 0 && (
                         <button
@@ -553,10 +559,10 @@ function FeeCard({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteFee(fee)}
-                        className="px-2.5 py-1.5 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-bold text-xs"
+                        onClick={() => handleCloseFee(fee)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-700 text-white hover:bg-slate-800 font-bold text-xs"
                       >
-                        Delete
+                        Close
                       </button>
                     </>
                   )}
@@ -854,39 +860,34 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
     }
   };
 
-  const handleDeleteFee = async (
-    fee,
-    { confirm = true, notify = true } = {},
-  ) => {
-    if (confirm) {
-      const confirmed = await confirmDialog({
-        title: "Delete archived collection?",
-        message:
-          "Permanently delete this archived collection and its linked payment records?",
-        confirmLabel: "Delete",
-        tone: "danger",
-      });
-      if (!confirmed) return false;
-    }
+  const handleCloseFee = async (fee) => {
+    const confirmed = await confirmDialog({
+      title: "Close this dues collection?",
+      message:
+        "Closing stops new payments and grays out this collection, but every student payment record stays for audit.\n\nThis cannot be undone.",
+      confirmLabel: "Close collection",
+      cancelLabel: "Cancel",
+      tone: "warning",
+    });
+    if (!confirmed) return false;
     try {
-      await API.delete(`/fees/${fee._id}`);
+      const response = await API.patch(`/fees/${fee._id}/close`);
+      const closed = response.data?.data || response.data;
       setFeeDrives((previous) =>
-        previous.filter((current) => current._id !== fee._id),
+        previous.map((current) =>
+          current._id === fee._id ? { ...current, ...closed } : current,
+        ),
       );
-      setSelectedArchivedFeeIds((current) =>
-        current.filter((id) => id !== String(fee._id)),
+      showToast(
+        "Dues collection closed. Payment records are kept for audit.",
+        "success",
       );
-      setSelectedFee((current) => (current?._id === fee._id ? null : current));
-      if (notify)
-        showToast("Archived collection permanently deleted.", "success");
       return true;
     } catch (error) {
-      if (notify) {
-        showToast(
-          error.message || "Failed to delete archived collection.",
-          "error",
-        );
-      }
+      showToast(
+        error.message || "Failed to close dues collection.",
+        "error",
+      );
       return false;
     }
   };
@@ -2278,7 +2279,11 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                                 </p>
                                 <p className="mt-0.5 text-[9px] font-semibold text-slate-400">
                                   ₱{formatPeso(fee.amount)} per student
-                                  {fee.treasurerArchived ? " · Archived" : ""}
+                                  {fee.status === "closed"
+                                    ? " · Closed"
+                                    : fee.treasurerArchived
+                                      ? " · Archived"
+                                      : ""}
                                 </p>
                               </div>
                               <div className="shrink-0 text-right">
@@ -2735,7 +2740,7 @@ export default function OrgTreasurerPage({ user: propsUser, org: propsOrg }) {
                         openEditFeeModal={openEditFeeModal}
                         handleArchiveFee={handleArchiveFee}
                         handleRestoreFee={handleRestoreFee}
-                        handleDeleteFee={handleDeleteFee}
+                        handleCloseFee={handleCloseFee}
                         onViewRejection={setRejectionFee}
                         readOnly
                       />

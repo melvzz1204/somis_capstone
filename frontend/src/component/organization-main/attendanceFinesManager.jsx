@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { LoaderCircle, RefreshCw } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import API from "../../api/axios";
 import { confirmDialog } from "../confirmModal";
 import { useToast } from "../../util/toastContext";
@@ -77,7 +77,9 @@ export default function AttendanceFinesManager({ canExempt = true }) {
     return () => window.clearTimeout(timer);
   }, [loadFines]);
 
-  useRealtimeRefresh(["events", "payments"], loadFines);
+  useRealtimeRefresh(["events", "payments"], loadFines, {
+    fallbackMs: 60_000,
+  });
 
   const filteredFines = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -210,17 +212,6 @@ export default function AttendanceFinesManager({ canExempt = true }) {
               : "View fines and total fines. Cash payments are recorded in the payment verification tab."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadFines}
-          disabled={isLoading}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`}
-          />
-          Refresh
-        </button>
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

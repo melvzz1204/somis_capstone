@@ -3,7 +3,6 @@ import {
   Check,
   FileText,
   LoaderCircle,
-  RefreshCw,
   Upload,
   X,
 } from "lucide-react";
@@ -81,7 +80,9 @@ export default function StudentVerificationReview() {
     return () => window.clearTimeout(timer);
   }, [loadRecords]);
 
-  useRealtimeRefresh(["orgmembers", "auth"], loadRecords);
+  useRealtimeRefresh(["orgmembers", "auth"], loadRecords, {
+    fallbackMs: 60_000,
+  });
 
   const handleDecision = async (record, decision, decisionRemarks = "") => {
     setActionId(record._id);
@@ -155,14 +156,6 @@ export default function StudentVerificationReview() {
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               Upload registrar file
-            </button>
-            <button
-              type="button"
-              onClick={loadRecords}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              Refresh
             </button>
           </div>
         </div>

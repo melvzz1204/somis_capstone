@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FileText, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
+import { FileText, ChevronDown, LoaderCircle } from "lucide-react";
 import API from "../../api/axios";
 import ResolutionDocumentModal from "./resolutionDocumentModal";
 import ResolutionRejectionModal from "./resolutionRejectionModal";
@@ -107,7 +107,9 @@ export default function AdminResolutionWorkspace({
     }
   }, [collegeFilter]);
 
-  useRealtimeRefresh(["resolutions"], refreshResolutions);
+  useRealtimeRefresh(["resolutions"], refreshResolutions, {
+    fallbackMs: 60_000,
+  });
 
   useEffect(() => {
     const requestId = window.setTimeout(() => {
@@ -232,16 +234,6 @@ export default function AdminResolutionWorkspace({
                 ))}
               </select>
             </label>
-
-            <button
-              type="button"
-              onClick={loadResolutions}
-              title="Refresh resolutions"
-              aria-label="Refresh resolutions"
-              className="grid h-[38px] w-[38px] shrink-0 place-items-center self-end rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#4A0E17]"
-            >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            </button>
           </div>
         </div>
       </header>

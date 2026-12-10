@@ -67,7 +67,6 @@ export default function ResolutionList({
   onSubmit,
   onResubmit,
   onDelete,
-  onRefresh,
 }) {
   const [view, setView] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -275,15 +274,6 @@ export default function ResolutionList({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#4A0E17]"
-            >
-              Refresh
-            </button>
-          )}
           <button
             type="button"
             onClick={onCreate}

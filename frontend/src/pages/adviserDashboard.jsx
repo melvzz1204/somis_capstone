@@ -786,13 +786,6 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                   <h3 className="text-sm font-extrabold text-[#4A0E17]">
                     Expense Approval
                   </h3>
-                  <button
-                    type="button"
-                    onClick={refreshExpenses}
-                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    Refresh
-                  </button>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-slate-600">
                   The treasurer records organization disbursements. Your
@@ -982,13 +975,6 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                   <h3 className="text-sm font-extrabold text-[#4A0E17]">
                     Dues Collection Approval
                   </h3>
-                  <button
-                    type="button"
-                    onClick={refreshFeeDrives}
-                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    Refresh
-                  </button>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-slate-600">
                   The Organization President initiates dues collections. Your

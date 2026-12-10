@@ -251,7 +251,7 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
       refreshResolutions();
       refreshMembers();
     },
-    { organizationId: orgId },
+    { organizationId: orgId, fallbackMs: 60_000 },
   );
 
   useEffect(() => {
@@ -811,7 +811,6 @@ export default function SecretaryDashboard({ user: propsUser, org: propsOrg }) {
                 onSubmit={handleSubmitResolution}
                 onResubmit={handleResubmitResolution}
                 onDelete={handleDeleteResolution}
-                onRefresh={refreshResolutions}
               />
             </div>
           )}

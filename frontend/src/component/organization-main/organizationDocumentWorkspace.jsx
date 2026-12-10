@@ -7,7 +7,6 @@ import {
   Download,
   FileText,
   LoaderCircle,
-  RefreshCw,
   Search,
   Sparkles,
   Upload,
@@ -271,7 +270,9 @@ export default function OrganizationDocumentWorkspace({
     selectedPeriod.semester,
   ]);
 
-  useRealtimeRefresh(["organization-documents"], refreshDocuments);
+  useRealtimeRefresh(["organization-documents"], refreshDocuments, {
+    fallbackMs: 60_000,
+  });
 
   useEffect(() => {
     const requestId = window.setTimeout(() => {
@@ -576,14 +577,6 @@ export default function OrganizationDocumentWorkspace({
               ))}
             </select>
           )}
-          <button
-            type="button"
-            onClick={loadDocuments}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#4A0E17]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Refresh
-          </button>
           {documentType === "Annual Report" && canManageActiveSubmissions && (
             <button
               type="button"

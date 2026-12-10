@@ -1,129 +1,66 @@
-# Dues collections: replace Delete with Close
+# Remove dashboard Refresh buttons in favor of realtime updates
 
 ## Goal
 
-Replace the permanent Delete action for archived dues collections with a terminal **Close** action. Closing keeps the collection and every payment record for audit, grays the card in staff and student views, stops new payments, and removes the collection from clearance requirements.
+Remove the redundant manual Refresh buttons from dashboard headers and dashboard panels. Every affected list already subscribes to the websocket `data-updated` broadcast, so the buttons add clutter without adding functionality.
 
-## Decisions
+## Decision
 
-- Close sets the existing `status: "closed"` and keeps the Fee document.
-- Existing `Payment`, `Transaction`, and `StudentFeeArchive` rows are never deleted by Close.
-- Close also sets `treasurerArchived: true` so the collection stays in the Archived tab.
-- Closed is terminal in this change: no Restore, no Edit, no Delete, no new payments.
-- Closed collections no longer block clearance.
-- Archive and Restore remain available for archived collections that are not closed.
-- The permanent Delete route and all Delete buttons are removed from the dues collection flow.
+Remove dashboard refresh controls. Keep automatic fallback behavior so a disconnected socket still recovers without a button.
 
-## Data model
+## Scope
 
-`backend/src/models/Fee.js`
+Remove these refresh buttons and their now-unused imports:
 
-- Add:
-  - `closedAt: Date`
-  - `closedBy: { type: ObjectId, ref: "User" }`
-- Keep the existing `status` enum and `treasurerArchived` field.
+- `frontend/src/pages/adviserDashboard.jsx`: Refresh button above the dues list and above the expenses list.
+- `frontend/src/pages/orgDashboard.jsx`: Refresh button in the dues header.
+- `frontend/src/component/organization-main/organizationDocumentWorkspace.jsx`: Refresh button in the document header.
+- `frontend/src/component/organization-main/adminResolutionWorkspace.jsx`: icon-only Refresh resolutions button.
+- `frontend/src/component/organization-main/studentVerificationReview.jsx`: Refresh button in the verification header.
+- `frontend/src/component/organization-main/resolutionList.jsx`: Refresh button and the `onRefresh` prop.
+- `frontend/src/component/organization-main/secretaryDashboard.jsx`: stop passing `onRefresh` to `resolutionList`.
+- `frontend/src/component/organization-main/attendanceFinesManager.jsx`: Refresh button.
 
-## Backend
+Keep these controls:
 
-`backend/src/controllers/feeController.js`
+- `accomplishmentReportModal.jsx` "Regenerate draft" button. It generates data and is not a refresh control.
+- All realtime subscriptions, reconnect handlers, visibility handlers, and existing polling intervals.
+- Any refresh action that recomputes data rather than only reloading a list.
 
-1. Add `closeFee`:
-   - Find the fee by `_id` and `req.user.organization`.
-   - Return 404 when missing.
-   - Return 409 when already closed.
-   - Set `status = "closed"`, `treasurerArchived = true`, `closedAt = new Date()`, `closedBy = req.user._id`.
-   - Save, call `markDuesSeen(req.user._id)`, return `{ success: true, message: "Dues collection closed. Payment records are kept for audit.", data: fee }`.
-2. Remove `deleteFee` and its export.
-3. `archiveFee`: reject a fee that is already closed with 409.
-4. `restoreFee`: reject a closed fee with 409 "Closed collections cannot be restored." Keep restore for non-closed archived fees.
-5. `updateFee`: reject closed and archived collections.
-6. `updateFeeDueDate`: reject closed collections in addition to the existing archived check.
-7. `reviewFee`: reject closed and archived collections.
-8. `getFees`:
-   - Member view: change `query.status` to include `"closed"` so students still see the grayed card and their payment history.
-   - Staff archived view: closed fees are returned through the existing `includeArchived=true` path.
-9. `getClearanceFees`: add `status: { $ne: "closed" }` to the fee query.
-10. `createFee` and `createDirectFee` duplicate-collection guard: treat `closed` like `archived` in the `status` exclusion so a replacement collection can be created for the same dues type and academic year. The closed collection remains for audit.
+## Implementation tasks
 
-`backend/src/routes/feeRoutes.js`
+1. Remove the refresh button JSX from each file in scope. Keep the existing `load...` or `refresh...` functions because realtime and fallback polling still call them.
+2. Remove `RefreshCw` from each file where it is no longer used. Keep `LoaderCircle` where it is still used.
+3. In `resolutionList.jsx`, remove the `onRefresh` prop and the button block that renders when `onRefresh` is provided. Remove the `onRefresh={refreshResolutions}` prop from `secretaryDashboard.jsx`.
+4. Preserve loading and error states. The load functions already set those states; removing the button must not remove the indicators.
+5. Add a fallback refresh interval only where the list has no existing interval. Use `fallbackMs: 60_000` so it runs only while the socket is disconnected:
+   - `organizationDocumentWorkspace.jsx`: `useRealtimeRefresh(["organization-documents"], refreshDocuments, { fallbackMs: 60_000 })`.
+   - `adminResolutionWorkspace.jsx`: add `{ fallbackMs: 60_000 }`.
+   - `studentVerificationReview.jsx`: add `{ fallbackMs: 60_000 }`.
+   - `attendanceFinesManager.jsx`: add `{ fallbackMs: 60_000 }`.
+   - `secretaryDashboard.jsx`: add `fallbackMs: 60_000` to the existing realtime options.
+6. Do not add another interval to `adviserDashboard.jsx` or `orgDashboard.jsx`. They already refresh dues and expenses every 15 seconds while the relevant tab is open.
+7. Check the header layout after removal so the remaining controls stay aligned and no empty gap remains.
 
-- Add `PATCH /:id/close`, protected and `authorize("org_admin")`.
-- Remove `DELETE /:id` and the `deleteFee` import.
+## Out of scope
 
-No changes needed for payment creation because the existing queries already require `status: "active"`:
-
-- `paymentController.createPayment`
-- `paymentController.createBulkPayment`
-- `paymentController.recordBulkCashPayments`
-- `paymentController.recordStudentBulkCashPayments`
-- `paymentController.recordCashPayment`
-- `classCollectionController.listCollectibleFees`
-- `classCollectionController.recordClassPayment`
-
-Also already handled:
-
-- `feeTargetSync.addMemberToActiveFees` and `removeMemberFromFeeTargets` exclude closed.
-- `getBorrowingSources` and `isBorrowingSourceEligible` exclude closed.
-- `verifyBatchPdf` may still verify payments created before close. Keep that for audit.
-
-## Frontend
-
-`frontend/src/pages/orgDashboard.jsx`
-
-- Replace `handleDeleteFee` with `handleCloseFee`:
-  - Confirm with `confirmDialog`.
-  - Message: closing stops new payments and grays the collection, but keeps payment records for audit.
-  - Confirm label: "Close collection", tone: "warning".
-  - Call `PATCH /fees/:id/close`, update the fee in state, show a success toast.
-- Archived card actions:
-  - Non-closed archived fee: show **Restore** and **Close**.
-  - Closed fee: no Restore, Close, Edit, Delete, or due-date action.
-- Card styling: when `fee.status === "closed"`, apply a grayed style such as `bg-slate-100/80 opacity-80` and show the existing **Closed** status badge.
-- Remove the Delete handler and button.
-- Update the archived empty-state text to mention closed collections instead of deletion.
-
-`frontend/src/component/organization-main/treasurerDashboard.jsx`
-
-- Replace `handleDeleteFee` with the same close flow and confirmation.
-- Archived non-closed card: Restore and Close.
-- Closed card: grayed, "Closed" badge, no actions.
-- Remove the Delete handler and button.
-
-`frontend/src/component/organization-main/studentDashboard.jsx`
-
-- Member dues card:
-  - If `fee.status === "closed"`, apply grayed card styling and add a **Closed** badge.
-  - Pay button label becomes **Closed** and stays disabled. `canPay` already requires `status === "active"`.
-  - Keep the payment tracker and payment history visible for audit.
-- `activeFeeCount` and `bulkEligibleFees` already ignore non-active fees. No change.
-- Closed fees must not trigger due-date reminders or unpaid prompts.
-
-`frontend/src/component/organization-main/dueDateNotice.jsx`
-
-- Return `null` when `fee.status === "closed"` in addition to `treasurerArchived`.
+- Removing or changing the websocket implementation.
+- Removing the "Regenerate draft" action.
+- Removing the notification badges, filter tabs, or polling intervals.
+- Adding a visible "Live" indicator.
 
 ## Validation
 
-- Backend:
-  - Add tests for `closeFee` state changes, payment retention, and the 409 responses for already closed, edit, restore, and review.
-  - Add a test that `getClearanceFees` excludes a closed collection.
-  - Add a test that a closed collection does not block creating a replacement collection for the same dues type and academic year.
-  - Run `cd backend; npm test`.
-- Frontend:
-  - Run `cd frontend; npm run build`.
-  - Run ESLint on `orgDashboard.jsx`, `treasurerDashboard.jsx`, `studentDashboard.jsx`, and `dueDateNotice.jsx`.
-- Manual:
-  1. Archive a collection, click Close, confirm. Card stays in the Archived tab, is grayed, and shows Closed.
-  2. Confirm the Fee, Payment, Transaction, and StudentFeeArchive records still exist.
-  3. Open the student dues list. Closed collection appears grayed with no Pay action.
-  4. Confirm the closed collection is absent from the clearance list.
-  5. Confirm closed fees cannot be restored, edited, reviewed, or paid through the API.
-  6. Confirm a non-closed archived collection can still be restored.
-  7. Confirm a replacement collection can be created for the same dues type and academic year.
+- Run `cd frontend; npm run build`.
+- Run ESLint on all changed files.
+- Two-session test: with two browsers, create, approve, archive, close, and pay dues, submit resolutions, update documents, and update student verification records. Confirm each dashboard updates without a Refresh button.
+- Disconnect the websocket or go offline, keep the tab visible, and wait 60 seconds. Confirm the fallback refresh runs for the lists that have `fallbackMs`.
+- Reconnect and confirm the `connect` handler refreshes the lists once.
+- Confirm the adviser and president dues lists still refresh every 15 seconds while their tabs are open.
+- Confirm no unused `RefreshCw` imports, no unused `onRefresh` prop, and no empty gaps in the headers.
 
-## Risks and out of scope
+## Risks
 
-- Closing is terminal. Reopening a closed collection is out of scope.
-- Existing clients or scripts that call `DELETE /fees/:id` will receive 404 after the route is removed.
-- Closed collections remain in reports and audit views.
-- If reopening is needed later, add an explicit Reopen action with its own confirmation and audit fields.
+- If a realtime resource name is missing or misspelled, removing the button reduces manual recovery. The two-session test must cover every affected resource.
+- A long disconnect with a hidden tab still relies on the visibility handler or fallback. Keep both.
+- Do not remove the accomplishment report regenerate action; it performs generation, not a reload.

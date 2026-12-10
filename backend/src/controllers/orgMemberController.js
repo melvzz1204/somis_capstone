@@ -1,6 +1,4 @@
 const { sendEmail } = require("../config/nodeMailer.js");
-const fs = require("fs");
-const path = require("path");
 const { createSetupUrl } = require("../config/frontendUrl");
 const crypto = require("crypto");
 const Member = require("../models/MemberOrganization.js");
@@ -19,8 +17,12 @@ const { processAvatar } = require("../util/avatar");
 const { buildStudentProfilePayload } = require("../util/academicInfoLock");
 const {
   addMemberToActiveFeesSafe,
+  removeMemberFromFeeTargetsSafe,
 } = require("../util/feeTargetSync");
 const { normalizeSection } = require("../util/academicSection");
+const {
+  resolveVerificationFilePath,
+} = require("../middleware/studentVerificationUpload");
 
 // Positions that only one officer can hold at a time. Business Manager, P.I.O,
 // Sgt. & Arms, and Muse may have several holders.
@@ -800,10 +802,11 @@ exports.getMemberAvatar = async (req, res) => {
 };
 
 // ==========================================
-// 1c. UNLOCK / LOCK ACADEMIC EDITING FOR A STUDENT
+// 1c. UNLOCK / LOCK A STUDENT ACCOUNT
 // An officer (faculty adviser or organization president) can allow a student to
-// update their section/year level/program again even after attendance or dues
-// activity. The unlock is consumed on the student's next academic change.
+// update their section/year level/program again after attendance, dues
+// payments, or an approved dues collection. The unlock is consumed on the
+// student's next academic change.
 // ==========================================
 exports.setMemberAcademicUnlock = async (req, res) => {
   try {
@@ -846,15 +849,15 @@ exports.setMemberAcademicUnlock = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: unlocked
-        ? "Academic editing unlocked for this student."
-        : "Academic editing locked for this student.",
+        ? "Account unlocked for this student."
+        : "Account locked for this student.",
       data: { academicEditUnlocked: unlocked },
     });
   } catch (error) {
     console.error("Error updating academic unlock:", error);
     return res
       .status(500)
-      .json({ message: "Failed to update the academic lock." });
+      .json({ message: "Failed to update the account lock." });
   }
 };
 
@@ -1217,6 +1220,13 @@ exports.deleteMember = async (req, res) => {
 
     const deletedMember = await Member.findByIdAndDelete(id);
     invalidateRosterCache(deletedMember.organization);
+
+    // Remove the deleted student from open dues collections so the roster and
+    // dues list stay in sync.
+    await removeMemberFromFeeTargetsSafe({
+      email: deletedMember.email,
+      organization: deletedMember.organization,
+    });
 
     if (deletedMember.role === "President") {
       const normalizedEmail = String(deletedMember.email || "")
@@ -1982,6 +1992,8 @@ exports.listStudentVerifications = async (req, res) => {
     const data = profiles.map((profile) => {
       const email = String(profile.user?.email || "").toLowerCase().trim();
       const member = memberByEmail.get(email) || null;
+      const hasIdDocument = Boolean(profile.idDocument?.filename);
+      const hasCorDocument = Boolean(profile.corDocument?.filename);
       return {
         _id: profile._id,
         name: profile.user?.name || "",
@@ -1994,8 +2006,12 @@ exports.listStudentVerifications = async (req, res) => {
         remarks: profile.verification?.remarks || "",
         submittedAt:
           profile.verification?.submittedAt || profile.createdAt || null,
-        hasIdDocument: Boolean(profile.idDocument?.filename),
-        hasCorDocument: Boolean(profile.corDocument?.filename),
+        hasIdDocument,
+        hasCorDocument,
+        idDocumentMissing:
+          hasIdDocument && !resolveVerificationFilePath(profile.idDocument),
+        corDocumentMissing:
+          hasCorDocument && !resolveVerificationFilePath(profile.corDocument),
         memberId: member?._id || null,
       };
     });
@@ -2140,9 +2156,12 @@ exports.getStudentVerificationDocument = async (req, res) => {
       return res.status(404).json({ message: "Document not found." });
     }
 
-    const filePath = path.join(process.cwd(), String(document.path || ""));
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ message: "Document file is missing." });
+    const filePath = resolveVerificationFilePath(document);
+    if (!filePath) {
+      return res.status(404).json({
+        message:
+          "The uploaded file is no longer available on the server. Ask the student to resubmit the document.",
+      });
     }
 
     res.setHeader(

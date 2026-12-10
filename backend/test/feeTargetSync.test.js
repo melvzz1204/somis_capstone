@@ -6,6 +6,7 @@ const {
   feeMatchesMemberYear,
   mergeMemberIntoFeeTargets,
   addMemberToActiveFees,
+  removeMemberFromFeeTargets,
 } = require("../src/util/feeTargetSync");
 
 const baseMember = (overrides = {}) => ({
@@ -211,3 +212,55 @@ test("addMemberToActiveFees does not duplicate an existing target", async () => 
   assert.equal(fee.targetMemberCount, 1);
   assert.equal(fee.saved, 0);
 });
+
+test("removeMemberFromFeeTargets removes the email and refreshes totals", async () => {
+  const fee = baseFee({
+    targetMembers: [
+      { member: "member-1", name: "New Member", email: "new.member@example.com" },
+      { member: "member-2", name: "Other Member", email: "other@example.com" },
+    ],
+    targetMemberCount: 2,
+    expectedCollection: 960,
+  });
+
+  const result = await removeMemberFromFeeTargets(baseMember(), {
+    Fee: fakeFeeModel([fee]),
+    getMemberOrganizationIds: resolveOwnAndParent,
+  });
+
+  assert.equal(result.updated, 1);
+  assert.deepEqual(result.feeIds, ["fee-1"]);
+  assert.equal(fee.targetMembers.length, 1);
+  assert.equal(fee.targetMembers[0].email, "other@example.com");
+  assert.equal(fee.targetMemberCount, 1);
+  assert.equal(fee.expectedCollection, 480);
+  assert.equal(fee.saved, 1);
+});
+
+test("removeMemberFromFeeTargets leaves unrelated and closed fees alone", async () => {
+  const unrelated = baseFee({
+    _id: "fee-2",
+    targetMembers: [{ name: "Other", email: "other@example.com" }],
+    targetMemberCount: 1,
+    expectedCollection: 480,
+  });
+  const closed = baseFee({
+    _id: "fee-3",
+    status: "closed",
+    targetMembers: [{ name: "New Member", email: "new.member@example.com" }],
+    targetMemberCount: 1,
+    expectedCollection: 480,
+  });
+
+  const result = await removeMemberFromFeeTargets(baseMember(), {
+    Fee: fakeFeeModel([unrelated, closed]),
+    getMemberOrganizationIds: resolveOwnAndParent,
+  });
+
+  assert.equal(result.updated, 0);
+  assert.equal(unrelated.targetMemberCount, 1);
+  assert.equal(closed.targetMemberCount, 1);
+  assert.equal(unrelated.saved, 0);
+  assert.equal(closed.saved, 0);
+});
+

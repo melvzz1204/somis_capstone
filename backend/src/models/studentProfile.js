@@ -53,8 +53,9 @@ const studentProfileSchema = new mongoose.Schema(
       enum: ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year+"],
     },
     // Students cannot change their section/year level/program on their own once
-    // they have attendance or dues activity. An officer can temporarily unlock
-    // editing per student; the unlock is consumed after the next successful save.
+    // they have attendance, verified dues payments, or an approved dues
+    // collection targeting them. An adviser can temporarily unlock editing per
+    // student; the unlock is consumed after the next successful save.
     academicEditUnlocked: {
       type: Boolean,
       default: false,

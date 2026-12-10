@@ -23,6 +23,19 @@ const formatDate = (value) =>
     ? new Date(value).toLocaleDateString("en-PH", { dateStyle: "medium" })
     : "Not recorded";
 
+const getRequestErrorMessage = async (requestError, fallback) => {
+  const responseData = requestError?.originalError?.response?.data;
+  if (responseData instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await responseData.text());
+      if (parsed?.message) return parsed.message;
+    } catch {
+      // Keep the fallback when the error body is not JSON.
+    }
+  }
+  return requestError?.message || fallback;
+};
+
 export default function StudentVerificationReview() {
   const { showToast } = useToast();
   const [status, setStatus] = useState("Pending");
@@ -110,7 +123,10 @@ export default function StudentVerificationReview() {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (requestError) {
       showToast(
-        requestError.message || "Unable to open the document.",
+        await getRequestErrorMessage(
+          requestError,
+          "Unable to open the document.",
+        ),
         "error",
       );
     } finally {
@@ -288,31 +304,68 @@ export default function StudentVerificationReview() {
                         {record.remarks}
                       </p>
                     )}
+                    {(record.idDocumentMissing ||
+                      record.corDocumentMissing) && (
+                      <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800">
+                        An uploaded file is missing on the server. Ask the
+                        student to resubmit the documents.
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    {record.hasIdDocument && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDocument(record, "id")}
-                        disabled={openingDocument === `${record._id}:id`}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-[#4A0E17] hover:text-[#4A0E17] disabled:opacity-50"
-                      >
-                        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                        View ID
-                      </button>
-                    )}
-                    {record.hasCorDocument && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDocument(record, "cor")}
-                        disabled={openingDocument === `${record._id}:cor`}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-[#4A0E17] hover:text-[#4A0E17] disabled:opacity-50"
-                      >
-                        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                        View COR
-                      </button>
-                    )}
+                    {record.hasIdDocument &&
+                      (record.idDocumentMissing ? (
+                        <span
+                          title="The uploaded ID file is no longer available. Ask the student to resubmit."
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700"
+                        >
+                          <FileText
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          ID file missing
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDocument(record, "id")}
+                          disabled={openingDocument === `${record._id}:id`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-[#4A0E17] hover:text-[#4A0E17] disabled:opacity-50"
+                        >
+                          <FileText
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          View ID
+                        </button>
+                      ))}
+                    {record.hasCorDocument &&
+                      (record.corDocumentMissing ? (
+                        <span
+                          title="The uploaded COR file is no longer available. Ask the student to resubmit."
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700"
+                        >
+                          <FileText
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          COR file missing
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDocument(record, "cor")}
+                          disabled={openingDocument === `${record._id}:cor`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:border-[#4A0E17] hover:text-[#4A0E17] disabled:opacity-50"
+                        >
+                          <FileText
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          View COR
+                        </button>
+                      ))}
                     {record.status !== "Verified" && (
                       <>
                         <button

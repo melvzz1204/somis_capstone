@@ -3,6 +3,7 @@ import {
   useState,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
 } from "react";
 import { Html5Qrcode } from "html5-qrcode";
@@ -13,7 +14,10 @@ import {
   ChevronUp,
   ClipboardCheck,
   FileImage,
+  GraduationCap,
   LoaderCircle,
+  Mail,
+  Phone,
   QrCode,
   UploadCloud,
   UserCircle,
@@ -22,7 +26,10 @@ import {
 import API from "../../api/axios";
 import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import {
+  YEAR_LEVEL_OPTIONS,
+  applySectionPrefix,
   formatSectionInput,
+  getSectionPrefix,
   normalizeSection,
 } from "../../util/academicSection";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
@@ -351,184 +358,478 @@ function AccountPanel({
   isSaving,
   onSave,
   academicLocked = false,
+  academicLockReason = "",
+  sectionOptions = [],
+  programOptions = [],
+  organization = null,
 }) {
+  const [colleges, setColleges] = useState([]);
+  const [programsLoading, setProgramsLoading] = useState(true);
+  const [programsError, setProgramsError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    API.get("/colleges")
+      .then((data) => {
+        if (!active) return;
+        setColleges(Array.isArray(data) ? data : []);
+        setProgramsError("");
+      })
+      .catch(() => {
+        if (active) {
+          setProgramsError("Could not load the program list.");
+        }
+      })
+      .finally(() => {
+        if (active) setProgramsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const organizationCollegeKey = String(organization?.college || "")
+    .trim()
+    .toLowerCase();
+  const matchingCollege = useMemo(
+    () =>
+      colleges.find(
+        (college) =>
+          String(college.code || "").toLowerCase() === organizationCollegeKey ||
+          String(college.name || "").toLowerCase() === organizationCollegeKey,
+      ) || null,
+    [colleges, organizationCollegeKey],
+  );
+  const classProgram =
+    organization?.organizationType === "class"
+      ? String(organization.program || "").trim()
+      : "";
+  const rosterPrograms = useMemo(
+    () =>
+      [...new Set(
+        (Array.isArray(programOptions) ? programOptions : [])
+          .map((program) => String(program || "").trim())
+          .filter(Boolean),
+      )].sort((a, b) => a.localeCompare(b)),
+    [programOptions],
+  );
+  const collegePrograms = useMemo(
+    () =>
+      (matchingCollege?.programs || [])
+        .map((program) => String(program.name || "").trim())
+        .filter(Boolean),
+    [matchingCollege],
+  );
+  const availablePrograms = useMemo(() => {
+    // The college catalog is the official list for parent and suborganizations.
+    // Class organizations use their own program, and the roster is only a
+    // fallback when the organization's college cannot be matched.
+    const source = classProgram
+      ? [classProgram]
+      : matchingCollege
+        ? collegePrograms
+        : rosterPrograms;
+    const combined = [...source];
+    const seen = new Set(
+      combined.map((program) => String(program).toLowerCase()),
+    );
+    const current = String(form.program || "").trim();
+    if (current && !seen.has(current.toLowerCase())) {
+      combined.push(current);
+    }
+
+    const unique = [];
+    const keys = new Set();
+    combined.forEach((program) => {
+      const label = String(program || "").trim();
+      if (!label) return;
+      const key = label.toLowerCase();
+      if (keys.has(key)) return;
+      keys.add(key);
+      unique.push(label);
+    });
+    return unique.sort((a, b) => a.localeCompare(b));
+  }, [
+    classProgram,
+    matchingCollege,
+    collegePrograms,
+    rosterPrograms,
+    form.program,
+  ]);
+  const programSourceLabel = classProgram
+    ? "Program for this class organization."
+    : matchingCollege
+      ? "Programs offered by your organization's college."
+      : rosterPrograms.length
+        ? "Programs currently in your organization."
+        : "Type your program.";
+
+  const sectionPrefix = getSectionPrefix(form.program, form.yearLevel);
+  const sectionSuggestions = useMemo(() => {
+    const all = (Array.isArray(sectionOptions) ? sectionOptions : [])
+      .map((section) => String(section || "").trim())
+      .filter(Boolean);
+    if (!sectionPrefix) return all;
+    const filtered = all.filter((section) =>
+      section.toUpperCase().startsWith(sectionPrefix.toUpperCase()),
+    );
+    return filtered.length ? filtered : all;
+  }, [sectionOptions, sectionPrefix]);
+
+  const useProgramSelect =
+    !programsLoading &&
+    !programsError &&
+    (availablePrograms.length > 1 ||
+      Boolean(classProgram) ||
+      Boolean(matchingCollege));
+
+  const handleProgramChange = (event) => {
+    const program = event.target.value;
+    const prefix = getSectionPrefix(program, form.yearLevel);
+    setForm({
+      ...form,
+      program,
+      section: prefix ? applySectionPrefix(form.section, prefix) : form.section,
+    });
+  };
+
+  const handleYearLevelChange = (event) => {
+    const yearLevel = event.target.value;
+    const prefix = getSectionPrefix(form.program, yearLevel);
+    setForm({
+      ...form,
+      yearLevel,
+      section: prefix ? applySectionPrefix(form.section, prefix) : form.section,
+    });
+  };
+
+  const fieldClass =
+    "mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500";
+
   return (
     <form
       onSubmit={onSave}
-      className="max-w-2xl space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
+      className="max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
     >
-      <div className="border-b border-slate-100 pb-4">
-        <p className="text-[10px] font-black uppercase tracking-widest text-[#7A610D]">
-          Account settings
-        </p>
-        <h2 className="mt-1 text-xl font-extrabold text-[#4A0E17]">
-          Update your account
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Keep your contact details and profile photo up to date.
-        </p>
+      <div className="border-b border-[#D4AF37]/30 bg-[#FFF8E1] px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#4A0E17] text-[#F3D27A]">
+              <UserCircle className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#7A610D]">
+                Account settings
+              </p>
+              <h2 className="text-lg font-extrabold leading-tight text-[#4A0E17]">
+                Your student account
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Keep your personal and academic details up to date.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full border border-[#D4AF37]/50 bg-white px-3 py-1 text-[10px] font-extrabold uppercase tracking-wide text-[#7A610D]">
+            Student
+          </span>
+        </div>
       </div>
-      <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
-        <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#4A0E17] text-3xl font-bold text-[#D4AF37]">
-          {avatar ? (
-            <img
-              src={getAvatarSrc(avatar)}
-              alt="Profile avatar"
-              className="h-full w-full object-cover"
-            />
+
+      <div className="space-y-5 p-5">
+        <section className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:flex-row sm:items-center">
+          <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-[#4A0E17] text-3xl font-bold text-[#D4AF37] ring-4 ring-white shadow-sm">
+            {avatar ? (
+              <img
+                src={getAvatarSrc(avatar)}
+                alt="Profile avatar"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              (form.name || "?").charAt(0).toUpperCase() || (
+                <UserCircle className="h-12 w-12" />
+              )
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-base font-extrabold text-slate-800">
+              {form.name || "Student"}
+            </p>
+            <p className="truncate text-xs font-semibold text-slate-500">
+              {form.email || "No email yet"}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#4A0E17]/25 bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#4A0E17] transition hover:bg-[#4A0E17]/5">
+                <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
+                Choose avatar
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(event) => {
+                    const selected = event.target.files?.[0];
+                    if (selected) {
+                      setFile(selected);
+                      setAvatar(URL.createObjectURL(selected));
+                    }
+                  }}
+                />
+              </label>
+              {file && (
+                <span className="truncate text-[10px] font-semibold text-slate-500">
+                  {file.name}
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-[10px] text-slate-400">
+              PNG or JPG. A clear photo helps your organization identify you.
+            </p>
+          </div>
+        </section>
+
+        <section>
+          <div className="mb-2 flex items-center gap-2">
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#4A0E17]/5 text-[#4A0E17]">
+              <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <h3 className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
+              Personal details
+            </h3>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-bold text-slate-700">
+              Full name
+              <input
+                value={form.name || ""}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className={fieldClass}
+                required
+              />
+            </label>
+            <label className="text-sm font-bold text-slate-700">
+              Email address
+              <input
+                type="email"
+                value={form.email || ""}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className={fieldClass}
+                required
+              />
+            </label>
+            <label className="text-sm font-bold text-slate-700 sm:col-span-2">
+              Contact number
+              <div className="relative">
+                <Phone
+                  className="pointer-events-none absolute left-3 top-1/2 mt-0.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]{11}"
+                  minLength={CONTACT_NUMBER_LENGTH}
+                  maxLength={CONTACT_NUMBER_LENGTH}
+                  autoComplete="tel"
+                  placeholder="09XX XXX XXXX"
+                  title={CONTACT_NUMBER_ERROR}
+                  value={form.contactNumber}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      contactNumber: sanitizeContactNumber(e.target.value),
+                    })
+                  }
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    setForm({
+                      ...form,
+                      contactNumber: sanitizeContactNumber(
+                        e.clipboardData?.getData("text") ?? "",
+                      ),
+                    });
+                  }}
+                  className={`${fieldClass} pl-9`}
+                />
+              </div>
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                Numbers only, exactly 11 digits.
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#4A0E17]/5 text-[#4A0E17]">
+                <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
+                  Academic details
+                </h3>
+                <p className="text-[10px] text-slate-400">
+                  Used for dues, meetings, and clearance targeting.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${
+                academicLocked
+                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-700"
+              }`}
+            >
+              {academicLocked ? "Locked" : "Editable"}
+            </span>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-bold text-slate-700 sm:col-span-2">
+              Program / Course
+              {useProgramSelect ? (
+                <select
+                  value={form.program || ""}
+                  onChange={handleProgramChange}
+                  disabled={academicLocked}
+                  className={fieldClass}
+                  required
+                >
+                  <option value="" disabled>
+                    Select program
+                  </option>
+                  {availablePrograms.map((program) => (
+                    <option key={program} value={program}>
+                      {program}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={form.program || ""}
+                  onChange={(e) =>
+                    setForm({ ...form, program: e.target.value })
+                  }
+                  placeholder={
+                    programsLoading
+                      ? "Loading programs..."
+                      : "BS Information Technology"
+                  }
+                  disabled={academicLocked}
+                  className={fieldClass}
+                  required
+                />
+              )}
+              {!programsLoading && (
+                <span className="mt-1 block text-[10px] font-semibold text-slate-400">
+                  {programSourceLabel}
+                </span>
+              )}
+              {programsError && (
+                <span className="mt-1 block text-[10px] font-semibold text-amber-700">
+                  {programsError} You can type the program instead.
+                </span>
+              )}
+            </label>
+
+            <label className="text-sm font-bold text-slate-700">
+              Year Level
+              <select
+                value={form.yearLevel || ""}
+                onChange={handleYearLevelChange}
+                disabled={academicLocked}
+                className={fieldClass}
+                required
+              >
+                <option value="" disabled>
+                  Select year level
+                </option>
+                {YEAR_LEVEL_OPTIONS.map((yearLevel) => (
+                  <option key={yearLevel} value={yearLevel}>
+                    {yearLevel}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-sm font-bold text-slate-700">
+              Section
+              <input
+                value={form.section || ""}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    section: formatSectionInput(e.target.value),
+                  })
+                }
+                list="student-account-section-options"
+                placeholder={sectionPrefix ? `${sectionPrefix}A` : "BSIT-3A"}
+                maxLength={50}
+                disabled={academicLocked}
+                className={fieldClass}
+                required
+              />
+              <datalist id="student-account-section-options">
+                {sectionSuggestions.map((section) => (
+                  <option key={section} value={section} />
+                ))}
+              </datalist>
+            </label>
+          </div>
+
+          {academicLocked ? (
+            <p className="mt-3 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {academicLockReason === "dues_collection"
+                  ? "Academic editing is locked because your organization already has an approved dues collection. Ask your adviser to unlock your account first."
+                  : "Academic editing is locked because you already have attendance or dues payment records. Ask your adviser to unlock your account first."}
+              </span>
+            </p>
           ) : (
-            form.name.charAt(0).toUpperCase() || (
-              <UserCircle className="h-12 w-12" />
-            )
+            <p className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                These details are shared with your organization roster and used
+                for dues, meetings, and clearance targeting.
+              </span>
+            </p>
+          )}
+        </section>
+      </div>
+
+      {(error || message) && (
+        <div className="space-y-2 px-5 pb-4">
+          {error && (
+            <p className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">
+              {error}
+            </p>
+          )}
+          {message && (
+            <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
+              {message}
+            </p>
           )}
         </div>
-        <label className="cursor-pointer rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-[#4A0E17] hover:bg-slate-50">
-          <UploadCloud className="mr-2 inline h-4 w-4" /> Choose profile avatar
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(event) => {
-              const selected = event.target.files?.[0];
-              if (selected) {
-                setFile(selected);
-                setAvatar(URL.createObjectURL(selected));
-              }
-            }}
-          />
-        </label>
-        {file && <span className="text-xs text-slate-500">{file.name}</span>}
+      )}
+
+      <div className="flex flex-col-reverse gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-[10px] leading-relaxed text-slate-500">
+          Saving updates your account and the organization roster.
+        </p>
+        <button
+          type="submit"
+          disabled={isSaving}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#4A0E17] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#601520] disabled:opacity-50"
+        >
+          {isSaving && (
+            <LoaderCircle
+              className="h-4 w-4 animate-spin"
+              aria-hidden="true"
+            />
+          )}
+          {isSaving ? "Saving..." : "Save account changes"}
+        </button>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="text-sm font-bold text-slate-700">
-          Full name
-          <input
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17]"
-            required
-          />
-        </label>
-        <label className="text-sm font-bold text-slate-700">
-          Email address
-          <input
-            type="email"
-            value={form.email}
-            onChange={(e) => setForm({ ...form, email: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17]"
-            required
-          />
-        </label>
-        <label className="text-sm font-bold text-slate-700">
-          Contact number
-          <input
-            type="tel"
-            inputMode="numeric"
-            pattern="[0-9]{11}"
-            minLength={CONTACT_NUMBER_LENGTH}
-            maxLength={CONTACT_NUMBER_LENGTH}
-            autoComplete="tel"
-            placeholder="09XX XXX XXXX"
-            title={CONTACT_NUMBER_ERROR}
-            value={form.contactNumber}
-            onChange={(e) =>
-              setForm({
-                ...form,
-                contactNumber: sanitizeContactNumber(e.target.value),
-              })
-            }
-            onPaste={(e) => {
-              e.preventDefault();
-              setForm({
-                ...form,
-                contactNumber: sanitizeContactNumber(
-                  e.clipboardData?.getData("text") ?? "",
-                ),
-              });
-            }}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17]"
-          />
-          <span className="mt-1 block text-xs font-normal text-slate-500">
-            Numbers only, exactly 11 digits.
-          </span>
-        </label>
-        <label className="text-sm font-bold text-slate-700 sm:col-span-2">
-          Program / Course
-          <input
-            value={form.program || ""}
-            onChange={(e) => setForm({ ...form, program: e.target.value })}
-            placeholder="BS Information Technology"
-            disabled={academicLocked}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-            required
-          />
-        </label>
-        <label className="text-sm font-bold text-slate-700">
-          Year Level
-          <select
-            value={form.yearLevel || ""}
-            onChange={(e) => setForm({ ...form, yearLevel: e.target.value })}
-            disabled={academicLocked}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-            required
-          >
-            <option value="" disabled>
-              Select year level
-            </option>
-            <option value="1st Year">1st Year</option>
-            <option value="2nd Year">2nd Year</option>
-            <option value="3rd Year">3rd Year</option>
-            <option value="4th Year">4th Year</option>
-            <option value="5th Year+">5th Year+</option>
-          </select>
-        </label>
-        <label className="text-sm font-bold text-slate-700">
-          Section
-          <input
-            value={form.section || ""}
-            onChange={(e) =>
-              setForm({ ...form, section: formatSectionInput(e.target.value) })
-            }
-            placeholder="BSIT-3A"
-            maxLength={50}
-            disabled={academicLocked}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-[#4A0E17] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-            required
-          />
-        </label>
-      </div>
-      {academicLocked ? (
-        <p className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            Naka-lock ang iyong section, year level, at program dahil may
-            attendance o bayad ka na sa dues. Hilingin sa iyong organization
-            officer na i-unlock ang mga ito bago mag-edit.
-          </span>
-        </p>
-      ) : (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
-          Your section, year level, and program are shared with your
-          organization's roster and used for dues targeting. Keep them accurate.
-        </p>
-      )}
-      {error && (
-        <p className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">
-          {error}
-        </p>
-      )}
-      {message && (
-        <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
-          {message}
-        </p>
-      )}
-      <button
-        type="submit"
-        disabled={isSaving}
-        className="rounded-lg bg-[#4A0E17] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#601520] disabled:opacity-50"
-      >
-        {isSaving ? "Saving..." : "Save account changes"}
-      </button>
     </form>
   );
 }
@@ -580,6 +881,18 @@ export default function StudentDashboard({ user: propsUser }) {
   const [membership, setMembership] = useState(null);
   const [roster, setRoster] = useState([]);
   const [studentProfile, setStudentProfile] = useState(null);
+  const accountSectionOptions = useMemo(() => {
+    const sections = (Array.isArray(roster) ? roster : [])
+      .map((row) => String(row.section || "").trim())
+      .filter(Boolean);
+    return [...new Set(sections)].sort((a, b) => a.localeCompare(b));
+  }, [roster]);
+  const accountProgramOptions = useMemo(() => {
+    const programs = (Array.isArray(roster) ? roster : [])
+      .map((row) => String(row.program || "").trim())
+      .filter(Boolean);
+    return [...new Set(programs)].sort((a, b) => a.localeCompare(b));
+  }, [roster]);
   const [dismissedVerificationStatus, setDismissedVerificationStatus] =
     useState("");
   const [verificationIdDocument, setVerificationIdDocument] = useState(null);
@@ -3065,7 +3378,11 @@ export default function StudentDashboard({ user: propsUser }) {
               message={accountMessage}
               error={accountError}
               isSaving={isSavingAccount}
+              sectionOptions={accountSectionOptions}
+              programOptions={accountProgramOptions}
+              organization={organization}
               academicLocked={Boolean(studentProfile?.academicEditLocked)}
+              academicLockReason={studentProfile?.academicLockReason || ""}
               onSave={async (event) => {
                 event.preventDefault();
                 if (

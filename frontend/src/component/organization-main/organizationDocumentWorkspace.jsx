@@ -114,6 +114,44 @@ const formatFileSize = (bytes) => {
   return `${(numericBytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+const hasLockedApprovedPlan = (item) =>
+  Boolean(
+    item?.status === "Approved" ||
+      item?.projectsLockedAt ||
+      item?.approvedSnapshot,
+  );
+
+const getDocumentStatusLabel = (item) => {
+  if (item?.status === "Rejected" && item?.approvedSnapshot) {
+    return "New project rejected";
+  }
+  return item?.status || "";
+};
+
+// Explains the added project batch on the card. Approved additions are shown
+// per project in the details, so the card itself only needs a note while the
+// batch is pending or after it was rejected.
+const getProjectAdditionTag = (item) => {
+  if (!item || !hasLockedApprovedPlan(item)) return "";
+  const projects = item.plan?.projects || [];
+  const lockedCount =
+    Number(item.lockedProjectCount || 0) ||
+    item.approvedSnapshot?.plan?.projects?.length ||
+    0;
+  const batch = projects.slice(lockedCount);
+  if (!batch.length) return "";
+  if (
+    item.status === "Rejected" ||
+    batch.some((project) => project?.approvalStatus === "Rejected")
+  ) {
+    return "New project rejected - previously approved projects remain approved.";
+  }
+  if (String(item.status || "").startsWith("Pending ")) {
+    return "New project added - kindly review.";
+  }
+  return "";
+};
+
 export default function OrganizationDocumentWorkspace({
   documentType,
   reviewRole = null,
@@ -177,7 +215,10 @@ export default function OrganizationDocumentWorkspace({
     canManageSubmissions && !isReadOnlyPeriod;
   const isPlan = documentType === "Activity Plan";
   const hasActivePlan =
-    isPlan && documents.some((item) => item.status !== "Rejected");
+    isPlan &&
+    documents.some(
+      (item) => item.status !== "Rejected" || hasLockedApprovedPlan(item),
+    );
   const [activeSchoolYear, activeSemester] = academicPeriodKey.split(":");
 
   const loadDocuments = useCallback(async () => {
@@ -309,6 +350,19 @@ export default function OrganizationDocumentWorkspace({
     setIsModalOpen(true);
   };
 
+  const handleAddProject = async (item) => {
+    const confirmed = await confirmDialog({
+      title: "Add a new project?",
+      message:
+        "Approved projects and plan details are locked and cannot be edited.\n\nYou can only add a new project. It will go through the same review chain, and the current approved plan stays in effect until the new project is approved.",
+      confirmLabel: "Add project",
+      cancelLabel: "Cancel",
+      tone: "info",
+    });
+    if (!confirmed) return;
+    openEditModal(item);
+  };
+
   const handleSaved = (savedDocument, options = {}) => {
     setDocuments((current) => {
       const exists = current.some((item) => item._id === savedDocument._id);
@@ -345,6 +399,40 @@ export default function OrganizationDocumentWorkspace({
       showToast(
         requestError.message ||
           `Unable to delete the ${displayDocumentType.toLowerCase()}.`,
+        "error",
+      );
+    } finally {
+      setDeletingId("");
+    }
+  };
+
+  const handleDiscardAddition = async (item) => {
+    const confirmed = await confirmDialog({
+      title: "Discard new project?",
+      message:
+        "Remove the rejected new project or projects and restore the previously approved Organization Plan?",
+      confirmLabel: "Discard new project",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+
+    setDeletingId(item._id);
+    try {
+      const payload = new FormData();
+      payload.append("action", "discard");
+      const response = await API.put(
+        `/organization-documents/${item._id}`,
+        payload,
+      );
+      setDocuments((current) =>
+        current.map((document) =>
+          document._id === item._id ? response.data : document,
+        ),
+      );
+      showToast(response.message, "success");
+    } catch (requestError) {
+      showToast(
+        requestError.message || "Unable to discard the new project.",
         "error",
       );
     } finally {
@@ -624,14 +712,38 @@ export default function OrganizationDocumentWorkspace({
             {filteredDocuments.map((item) => {
               const isActionable =
                 isReviewer && item.status === config.expectedStatus;
+              const isLockedPlan = isPlan && hasLockedApprovedPlan(item);
               const canManage =
                 canManageActiveSubmissions &&
+                !isLockedPlan &&
                 [
                   "Draft",
                   "Pending President Review",
                   "Pending Adviser Review",
                   "Rejected",
                 ].includes(item.status);
+              const canAddProject =
+                canManageActiveSubmissions &&
+                isLockedPlan &&
+                (item.status === "Approved" ||
+                  item.status === "Rejected" ||
+                  String(item.status || "").startsWith("Pending "));
+              const additionTag = getProjectAdditionTag(item);
+              const additionTagClass =
+                item.status === "Rejected"
+                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800";
+              const statusLabel = getDocumentStatusLabel(item);
+              const submittedByName =
+                isPlan && item.preparedBy?.name
+                  ? item.preparedBy.name
+                  : item.createdBy?.name || "Organization officer";
+              const submittedAt =
+                item.status === "Draft"
+                  ? item.updatedAt
+                  : isPlan && item.preparedBy?.preparedAt
+                    ? item.preparedBy.preparedAt
+                    : item.createdAt;
               const isActing = actionId === item._id;
               const isExpanded = expandedDocuments.has(item._id);
               const hasPreparedBy =
@@ -663,8 +775,15 @@ export default function OrganizationDocumentWorkspace({
                             "border-slate-200 bg-slate-50 text-slate-700"
                           }`}
                         >
-                          {item.status}
+                          {statusLabel}
                         </span>
+                        {additionTag && (
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${additionTagClass}`}
+                          >
+                            {additionTag}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-2 text-xs font-semibold text-slate-600">
                         {item.schoolYear}
@@ -675,13 +794,14 @@ export default function OrganizationDocumentWorkspace({
                       </p>
                       <p className="mt-1 text-[11px] text-slate-400">
                         {item.status === "Draft" ? "Last saved" : "Submitted by"}{" "}
-                        {item.createdBy?.name || "Organization officer"} on{" "}
-                        {formatDate(
-                          item.status === "Draft"
-                            ? item.updatedAt
-                            : item.createdAt,
-                        )}
+                        {submittedByName} on {formatDate(submittedAt)}
                       </p>
+                      {isLockedPlan && (
+                        <p className="mt-1 text-[11px] font-semibold text-slate-400">
+                          Approved projects are locked. Only new projects can
+                          be added.
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -727,6 +847,47 @@ export default function OrganizationDocumentWorkspace({
                           aria-hidden="true"
                         />
                       </button>
+                      {canAddProject && item.status === "Approved" && (
+                        <button
+                          type="button"
+                          onClick={() => handleAddProject(item)}
+                          className="rounded-lg border border-transparent bg-[#4A0E17] px-3 py-2 text-xs font-extrabold text-white hover:bg-[#601520]"
+                        >
+                          Add project
+                        </button>
+                      )}
+                      {canAddProject &&
+                        item.status !== "Approved" &&
+                        item.status !== "Rejected" && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                          >
+                            Continue adding
+                          </button>
+                        )}
+                      {canAddProject && item.status === "Rejected" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-2 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                          >
+                            Revise new project
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDiscardAddition(item)}
+                            disabled={deletingId === item._id}
+                            className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            {deletingId === item._id
+                              ? "Discarding..."
+                              : "Discard new project"}
+                          </button>
+                        </>
+                      )}
                       {canManage && (
                         <button
                           type="button"

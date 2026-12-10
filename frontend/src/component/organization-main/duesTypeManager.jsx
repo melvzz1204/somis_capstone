@@ -341,11 +341,6 @@ export default function DuesTypeManager({ isOpen, onClose, onChanged }) {
                   <span>Default to requiring clearance</span>
                 </label>
               </div>
-              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                Dues types cannot be edited once created. A collection also
-                cannot be edited after the adviser approves it. Archive the
-                dues type instead of changing it.
-              </p>
               {error && (
                 <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
                   {error}

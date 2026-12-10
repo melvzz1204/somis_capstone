@@ -200,6 +200,17 @@ const planProjectSchema = new mongoose.Schema(
     budgetBreakdown: { type: String, trim: true, default: "" },
     successIndicator: { type: String, trim: true, default: "" },
     responsiblePerson: { type: String, trim: true, default: "" },
+    // Projects added after the plan was approved. They keep their own approval
+    // status so a rejected addition never marks the approved projects as
+    // rejected.
+    addedAfterApproval: { type: Boolean, default: false },
+    addedAt: Date,
+    addedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    approvalStatus: {
+      type: String,
+      enum: ["Approved", "Pending", "Rejected"],
+      default: "Approved",
+    },
   },
   { _id: true },
 );
@@ -220,6 +231,26 @@ const preparerSchema = new mongoose.Schema(
     role: { type: String, trim: true, maxlength: 50, default: "" },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     preparedAt: Date,
+  },
+  { _id: false },
+);
+
+// Copy of the last approved plan, kept while a newly added project batch is
+// under review. Meetings, resolutions, and reports keep using this version
+// until the batch is approved.
+const approvedSnapshotSchema = new mongoose.Schema(
+  {
+    title: { type: String, trim: true, default: "" },
+    plan: { type: planSchema, default: undefined },
+    totalBudget: { type: Number, min: 0, default: 0 },
+    approvedAt: Date,
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    preparedBy: { type: preparerSchema, default: undefined },
+    presidentReview: { type: reviewSchema, default: undefined },
+    adviserReview: { type: reviewSchema, default: undefined },
+    deanReview: { type: reviewSchema, default: undefined },
+    directorReview: { type: reviewSchema, default: undefined },
+    ovpsasReview: { type: reviewSchema, default: undefined },
   },
   { _id: false },
 );
@@ -324,6 +355,14 @@ const organizationDocumentSchema = new mongoose.Schema(
     },
     ovpsasReview: {
       type: reviewSchema,
+      default: undefined,
+    },
+    // Set when the plan first receives final approval. From then on the first
+    // lockedProjectCount projects can never be edited or removed.
+    projectsLockedAt: Date,
+    lockedProjectCount: { type: Number, min: 0, default: 0 },
+    approvedSnapshot: {
+      type: approvedSnapshotSchema,
       default: undefined,
     },
     approvedAt: Date,

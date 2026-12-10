@@ -454,7 +454,7 @@ function ScreenStatus({
               )}
               {!isLoading && isCicsso && !isCleared && (
                 <p className="mt-1 text-[11px] font-semibold opacity-80">
-                  The PDF download unlocks once every clearance requirement is
+                  The PDF download unlocks once all required clearance is
                   completed.
                 </p>
               )}

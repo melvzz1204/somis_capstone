@@ -159,12 +159,12 @@ export default function TermsModal() {
           </section>
         </div>
 
-        <label className="flex cursor-pointer items-start gap-2.5 text-xs font-medium text-slate-700">
+        <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-700">
           <input
             type="checkbox"
             checked={agreed}
             onChange={(e) => setAgreed(e.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 accent-[#4A0E17]"
+            className="h-4 w-4 shrink-0 accent-[#4A0E17]"
           />
           I have read and accept the Terms & Conditions above.
         </label>

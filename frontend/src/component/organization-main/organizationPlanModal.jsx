@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle, Plus, Save, Trash2, X } from "lucide-react";
+import { LoaderCircle, Lock, Plus, Save, Trash2, X } from "lucide-react";
 import { capitalizeTitle } from "../../util/textFormat";
 import { formatPeso } from "../../util/formatCurrency";
 import {
@@ -117,9 +117,47 @@ const emptyProject = () => ({
   responsiblePersons: [""],
 });
 
-const initialForm = (existingDocument, activePeriod) => {
+const initialForm = (existingDocument, activePeriod, options = {}) => {
   const plan = existingDocument?.plan || {};
   const projects = Array.isArray(plan.projects) ? plan.projects : [];
+  const mappedProjects =
+    projects.length > 0
+      ? projects.map((project) => ({
+          ...emptyProject(),
+          ...project,
+          objectiveItems: toTextEntries(
+            project.objectiveItems,
+            project.objectives,
+          ),
+          targetGroups: toTextEntries(
+            project.targetGroups,
+            project.targetGroup,
+          ),
+          activityItems: toTextEntries(
+            project.activityItems,
+            project.activities,
+          ),
+          budgetItems: toBudgetItems(project),
+          successIndicators: toTextEntries(
+            project.successIndicators,
+            project.successIndicator,
+          ),
+          responsiblePersons: toTextEntries(
+            project.responsiblePersons,
+            project.responsiblePerson,
+          ),
+          timeFrameMode: project.timeFrameEnd ? "range" : "single",
+        }))
+      : [emptyProject()];
+
+  const lockedProjectCount = Number(options.lockedProjectCount || 0);
+  if (
+    options.appendMode &&
+    mappedProjects.length === lockedProjectCount
+  ) {
+    mappedProjects.push(emptyProject());
+  }
+
   return {
     title:
       existingDocument?.title ||
@@ -131,35 +169,7 @@ const initialForm = (existingDocument, activePeriod) => {
     vision: plan.vision || "",
     mission: plan.mission || "",
     backgrounder: plan.backgrounder || "",
-    projects:
-      projects.length > 0
-        ? projects.map((project) => ({
-            ...emptyProject(),
-            ...project,
-            objectiveItems: toTextEntries(
-              project.objectiveItems,
-              project.objectives,
-            ),
-            targetGroups: toTextEntries(
-              project.targetGroups,
-              project.targetGroup,
-            ),
-            activityItems: toTextEntries(
-              project.activityItems,
-              project.activities,
-            ),
-            budgetItems: toBudgetItems(project),
-            successIndicators: toTextEntries(
-              project.successIndicators,
-              project.successIndicator,
-            ),
-            responsiblePersons: toTextEntries(
-              project.responsiblePersons,
-              project.responsiblePerson,
-            ),
-            timeFrameMode: project.timeFrameEnd ? "range" : "single",
-          }))
-        : [emptyProject()],
+    projects: mappedProjects,
   };
 };
 
@@ -208,10 +218,40 @@ export default function OrganizationPlanModal({
   onSaved,
 }) {
   const { showToast } = useToast();
-  const [form, setForm] = useState(() =>
-    initialForm(existingDocument, activePeriod),
+  const isAppendMode =
+    Boolean(existingDocument) &&
+    (existingDocument.status === "Approved" ||
+      Boolean(existingDocument.projectsLockedAt) ||
+      Boolean(existingDocument.approvedSnapshot));
+  const storedLockedProjectCount = Number(
+    existingDocument?.lockedProjectCount || 0,
   );
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState(new Set());
+  const snapshotProjectCount =
+    existingDocument?.approvedSnapshot?.plan?.projects?.length || 0;
+  const lockedProjectCount = isAppendMode
+    ? storedLockedProjectCount > 0
+      ? storedLockedProjectCount
+      : snapshotProjectCount > 0
+        ? snapshotProjectCount
+        : existingDocument?.plan?.projects?.length || 0
+    : 0;
+  const [initialFormData] = useState(() =>
+    initialForm(existingDocument, activePeriod, {
+      appendMode: isAppendMode,
+      lockedProjectCount,
+    }),
+  );
+  const [form, setForm] = useState(initialFormData);
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState(
+    () =>
+      new Set(
+        isAppendMode
+          ? initialFormData.projects
+              .slice(0, lockedProjectCount)
+              .map((project) => project.clientId)
+          : [],
+      ),
+  );
   const [errorsByProject, setErrorsByProject] = useState({});
   const [carriedFromSchoolYear, setCarriedFromSchoolYear] = useState("");
   const [error, setError] = useState("");
@@ -236,7 +276,7 @@ export default function OrganizationPlanModal({
   const isEditing = Boolean(existingDocument?._id);
   const isDraftEditing =
     existingDocument?.status === "Draft" || savedStatus === "Draft";
-  const isDraftMode = !existingDocument || isDraftEditing;
+  const isDraftMode = !isAppendMode && (!existingDocument || isDraftEditing);
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
@@ -295,6 +335,7 @@ export default function OrganizationPlanModal({
   }, [isEditing]);
 
   const updateField = (name, value) => {
+    if (isAppendMode) return;
     setForm((current) => ({
       ...current,
       [name]: name === "title" ? capitalizeTitle(value) : value,
@@ -304,6 +345,7 @@ export default function OrganizationPlanModal({
   };
 
   const updateProject = (index, field, value) => {
+    if (isAppendMode && index < lockedProjectCount) return;
     setForm((current) => ({
       ...current,
       projects: current.projects.map((project, projectIndex) =>
@@ -348,6 +390,7 @@ export default function OrganizationPlanModal({
   };
 
   const removeProject = (index) => {
+    if (isAppendMode && index < lockedProjectCount) return;
     setForm((current) => ({
       ...current,
       projects: current.projects.filter(
@@ -468,17 +511,23 @@ export default function OrganizationPlanModal({
   };
 
   const validateForm = () => {
-    if (!form.title.trim()) return "Title is required.";
-    if (form.title.trim().length > 150) {
-      return "Title cannot exceed 150 characters.";
+    if (!isAppendMode) {
+      if (!form.title.trim()) return "Title is required.";
+      if (form.title.trim().length > 150) {
+        return "Title cannot exceed 150 characters.";
+      }
+      if (!form.vision.trim()) return "Vision is required.";
+      if (!form.mission.trim()) return "Mission is required.";
     }
-    if (!form.vision.trim()) return "Vision is required.";
-    if (!form.mission.trim()) return "Mission is required.";
     if (!form.projects.length) {
       return "Add at least one project to the Organization Plan.";
     }
+    if (isAppendMode && form.projects.length <= lockedProjectCount) {
+      return "Add at least one new project before submitting.";
+    }
 
-    for (let index = 0; index < form.projects.length; index += 1) {
+    const firstIndex = isAppendMode ? lockedProjectCount : 0;
+    for (let index = firstIndex; index < form.projects.length; index += 1) {
       const project = form.projects[index];
       const projectError = validateProjectFields(project, index);
       if (projectError) {
@@ -538,6 +587,7 @@ export default function OrganizationPlanModal({
 
   const saveDraft = useCallback(
     async ({ silent = false } = {}) => {
+      if (isAppendMode) return false;
       if (savingRef.current) return false;
       const snapshot = JSON.stringify(form);
       if (lastSavedSnapshotRef.current === snapshot) {
@@ -595,7 +645,7 @@ export default function OrganizationPlanModal({
         }
       }
     },
-    [buildPlanPayload, form, onClose, onSaved, showToast],
+    [buildPlanPayload, form, isAppendMode, onClose, onSaved, showToast],
   );
 
   const handleSaveDraft = () => {
@@ -640,7 +690,7 @@ export default function OrganizationPlanModal({
     setIsSaving(true);
     setError("");
     try {
-      const payload = buildPlanPayload("submit");
+      const payload = buildPlanPayload(isAppendMode ? "add-projects" : "submit");
       const response = draftIdRef.current
         ? await API.put(
             `/organization-documents/${draftIdRef.current}`,
@@ -734,14 +784,18 @@ export default function OrganizationPlanModal({
               id="organization-plan-modal-title"
               className="truncate text-base font-extrabold text-[#4A0E17]"
             >
-              {isEditing || savedDocumentId
-                ? isDraftEditing
-                  ? "Draft Organization Plan"
-                  : "Edit Organization Plan"
-                : "New Organization Plan"}
+              {isAppendMode
+                ? "Add New Project to Approved Plan"
+                : isEditing || savedDocumentId
+                  ? isDraftEditing
+                    ? "Draft Organization Plan"
+                    : "Edit Organization Plan"
+                  : "New Organization Plan"}
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              One plan per academic year. Every list takes one entry per line.
+              {isAppendMode
+                ? "Approved projects and plan details are locked. Only new projects can be added."
+                : "One plan per academic year. Every list takes one entry per line."}
             </p>
           </div>
           <button
@@ -779,10 +833,15 @@ export default function OrganizationPlanModal({
                   id="organization-plan-title"
                   value={form.title}
                   onChange={(event) => updateField("title", event.target.value)}
+                  readOnly={isAppendMode}
                   maxLength={150}
-                  autoFocus
+                  autoFocus={!isAppendMode}
                   required
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  className={`w-full rounded-md border px-3 py-2.5 text-sm outline-none transition ${
+                    isAppendMode
+                      ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                      : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  }`}
                 />
               </div>
               <div>
@@ -815,9 +874,14 @@ export default function OrganizationPlanModal({
                   onChange={(event) =>
                     updateField("vision", event.target.value)
                   }
+                  readOnly={isAppendMode}
                   rows={4}
                   maxLength={2000}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  className={`w-full rounded-md border px-3 py-2.5 text-sm outline-none transition ${
+                    isAppendMode
+                      ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                      : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  }`}
                 />
               </div>
               <div>
@@ -833,17 +897,24 @@ export default function OrganizationPlanModal({
                   onChange={(event) =>
                     updateField("mission", event.target.value)
                   }
+                  readOnly={isAppendMode}
                   rows={4}
                   maxLength={2000}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  className={`w-full rounded-md border px-3 py-2.5 text-sm outline-none transition ${
+                    isAppendMode
+                      ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                      : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                  }`}
                 />
               </div>
             </div>
 
             <p className="text-[10px] font-medium text-slate-400">
-              {carriedFromSchoolYear
-                ? `Vision and mission were carried over from your AY ${carriedFromSchoolYear} plan. Edit them if they changed.`
-                : "Vision and mission are saved with this plan and reused for your next academic year."}
+              {isAppendMode
+                ? "The approved plan details are locked. Only the new project can be filled in."
+                : carriedFromSchoolYear
+                  ? `Vision and mission were carried over from your AY ${carriedFromSchoolYear} plan. Edit them if they changed.`
+                  : "Vision and mission are saved with this plan and reused for your next academic year."}
             </p>
 
             <div>
@@ -859,9 +930,14 @@ export default function OrganizationPlanModal({
                 onChange={(event) =>
                   updateField("backgrounder", event.target.value)
                 }
+                readOnly={isAppendMode}
                 rows={3}
                 maxLength={5000}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                className={`w-full rounded-md border px-3 py-2.5 text-sm outline-none transition ${
+                  isAppendMode
+                    ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                    : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                }`}
               />
             </div>
 
@@ -872,7 +948,9 @@ export default function OrganizationPlanModal({
                     Projects <span className="text-rose-600">*</span>
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Add every project included in the official plan.
+                    {isAppendMode
+                      ? "Approved projects are locked. Fill in the new project below."
+                      : "Add every project included in the official plan."}
                   </p>
                 </div>
                 <span className="rounded-md border border-[#4A0E17]/15 bg-[#4A0E17]/5 px-2.5 py-1 text-[11px] font-extrabold text-[#4A0E17]">
@@ -881,6 +959,8 @@ export default function OrganizationPlanModal({
               </div>
 
               {form.projects.map((project, index) => {
+                const isLockedProject =
+                  isAppendMode && index < lockedProjectCount;
                 const isCollapsed = collapsedProjectIds.has(project.clientId);
                 const projectError = errorsByProject[project.clientId];
                 return (
@@ -890,9 +970,29 @@ export default function OrganizationPlanModal({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
-                          Project {index + 1}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                            Project {index + 1}
+                          </p>
+                          {isLockedProject ? (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                              Approved · Locked
+                            </span>
+                          ) : (
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                                project.approvalStatus === "Rejected"
+                                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                                  : "border-amber-200 bg-amber-50 text-amber-800"
+                              }`}
+                            >
+                              {project.approvalStatus === "Rejected"
+                                ? "Rejected - revise or remove"
+                                : "New project - for review"}
+                            </span>
+                          )}
+                        </div>
                         {isCollapsed && project.programService && (
                           <p className="mt-1 truncate text-[10px] font-bold uppercase tracking-wide text-slate-400">
                             {project.programService}
@@ -913,10 +1013,10 @@ export default function OrganizationPlanModal({
                             }
                             className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-extrabold text-slate-700 hover:bg-slate-100"
                           >
-                            Edit
+                            {isLockedProject ? "View" : "Edit"}
                           </button>
                         )}
-                        {form.projects.length > 1 && (
+                        {!isLockedProject && form.projects.length > 1 && (
                           <button
                             type="button"
                             onClick={() => removeProject(index)}
@@ -974,9 +1074,14 @@ export default function OrganizationPlanModal({
                                   event.target.value,
                                 )
                               }
+                              readOnly={isLockedProject}
                               maxLength={200}
                               placeholder="For example: Student Services"
-                              className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                              className={`mt-1.5 w-full rounded-md border px-3 py-2 text-sm outline-none transition ${
+                                isLockedProject
+                                  ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                                  : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                              }`}
                             />
                           </div>
                           <div className="min-w-0">
@@ -997,10 +1102,15 @@ export default function OrganizationPlanModal({
                                   event.target.value,
                                 )
                               }
+                              readOnly={isLockedProject}
                               rows={4}
                               maxLength={2000}
                               placeholder="Paste the project narrative from your plan. Line breaks are kept."
-                              className="mt-1.5 block max-h-56 min-h-24 w-full resize-y rounded-md border border-slate-300 bg-white px-3 py-2 text-sm leading-6 text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                              className={`mt-1.5 block max-h-56 min-h-24 w-full resize-y rounded-md border px-3 py-2 text-sm leading-6 outline-none transition ${
+                                isLockedProject
+                                  ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                                  : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                              }`}
                             />
                           </div>
                         </div>
@@ -1008,6 +1118,7 @@ export default function OrganizationPlanModal({
                         <div className="grid gap-4 sm:grid-cols-2">
                           <PlanListField
                             id={`plan-project-${index}-objectives`}
+                            readOnly={isLockedProject}
                             label="Objectives"
                             required
                             value={project.objectiveItems}
@@ -1024,6 +1135,7 @@ export default function OrganizationPlanModal({
                           />
                           <PlanListField
                             id={`plan-project-${index}-target-groups`}
+                            readOnly={isLockedProject}
                             label="Target group"
                             value={project.targetGroups}
                             onChange={(entries) =>
@@ -1041,6 +1153,7 @@ export default function OrganizationPlanModal({
 
                         <PlanListField
                           id={`plan-project-${index}-activities`}
+                          readOnly={isLockedProject}
                           label="Activities / strategies"
                           value={project.activityItems}
                           onChange={(entries) =>
@@ -1064,42 +1177,46 @@ export default function OrganizationPlanModal({
                             <span className="text-rose-600">*</span>
                           </label>
                           <div className="mt-1.5 flex flex-wrap items-end gap-3">
-                            <div
-                              className="inline-flex rounded-lg bg-slate-200/70 p-1"
-                              role="group"
-                              aria-label={`Time frame type for project ${index + 1}`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTimeFrameMode(index, "single")
-                                }
-                                aria-pressed={
-                                  project.timeFrameMode === "single"
-                                }
-                                className={`rounded-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wide transition-all ${
-                                  project.timeFrameMode === "single"
-                                    ? "bg-white text-[#4A0E17] shadow-sm"
-                                    : "text-slate-500 hover:text-slate-800"
-                                }`}
+                            {!isLockedProject && (
+                              <div
+                                className="inline-flex rounded-lg bg-slate-200/70 p-1"
+                                role="group"
+                                aria-label={`Time frame type for project ${index + 1}`}
                               >
-                                Single date
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTimeFrameMode(index, "range")}
-                                aria-pressed={
-                                  project.timeFrameMode === "range"
-                                }
-                                className={`rounded-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wide transition-all ${
-                                  project.timeFrameMode === "range"
-                                    ? "bg-white text-[#4A0E17] shadow-sm"
-                                    : "text-slate-500 hover:text-slate-800"
-                                }`}
-                              >
-                                Date range
-                              </button>
-                            </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTimeFrameMode(index, "single")
+                                  }
+                                  aria-pressed={
+                                    project.timeFrameMode === "single"
+                                  }
+                                  className={`rounded-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wide transition-all ${
+                                    project.timeFrameMode === "single"
+                                      ? "bg-white text-[#4A0E17] shadow-sm"
+                                      : "text-slate-500 hover:text-slate-800"
+                                  }`}
+                                >
+                                  Single date
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTimeFrameMode(index, "range")
+                                  }
+                                  aria-pressed={
+                                    project.timeFrameMode === "range"
+                                  }
+                                  className={`rounded-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wide transition-all ${
+                                    project.timeFrameMode === "range"
+                                      ? "bg-white text-[#4A0E17] shadow-sm"
+                                      : "text-slate-500 hover:text-slate-800"
+                                  }`}
+                                >
+                                  Date range
+                                </button>
+                              </div>
+                            )}
                             <label className="text-[10px] font-bold text-slate-500">
                               {project.timeFrameMode === "range"
                                 ? "Start date"
@@ -1116,7 +1233,12 @@ export default function OrganizationPlanModal({
                                     event.target.value,
                                   )
                                 }
-                                className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                                readOnly={isLockedProject}
+                                className={`mt-1 block rounded-md border px-3 py-2 text-sm outline-none transition ${
+                                  isLockedProject
+                                    ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                                    : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                                }`}
                               />
                             </label>
                             {project.timeFrameMode === "range" && (
@@ -1134,7 +1256,12 @@ export default function OrganizationPlanModal({
                                       event.target.value,
                                     )
                                   }
-                                  className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                                  readOnly={isLockedProject}
+                                  className={`mt-1 block rounded-md border px-3 py-2 text-sm outline-none transition ${
+                                    isLockedProject
+                                      ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                                      : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                                  }`}
                                 />
                               </label>
                             )}
@@ -1149,6 +1276,7 @@ export default function OrganizationPlanModal({
                         <PlanBudgetEditor
                           id={`plan-project-${index}-budget-item-1`}
                           value={project.budgetItems}
+                          readOnly={isLockedProject}
                           onChange={(items) =>
                             updateProject(index, "budgetItems", items)
                           }
@@ -1157,6 +1285,7 @@ export default function OrganizationPlanModal({
                         <div className="grid gap-4 sm:grid-cols-2">
                           <PlanListField
                             id={`plan-project-${index}-success`}
+                            readOnly={isLockedProject}
                             label="Success indicator"
                             value={project.successIndicators}
                             onChange={(entries) =>
@@ -1172,6 +1301,7 @@ export default function OrganizationPlanModal({
                           />
                           <PlanListField
                             id={`plan-project-${index}-responsible`}
+                            readOnly={isLockedProject}
                             label="Responsible person"
                             required
                             value={project.responsiblePersons}
@@ -1192,15 +1322,17 @@ export default function OrganizationPlanModal({
                           />
                         </div>
 
-                        <div className="flex justify-end border-t border-slate-200 pt-4">
-                          <button
-                            type="button"
-                            onClick={() => handleProjectDone(project, index)}
-                            className="w-full rounded-md bg-emerald-700 px-4 py-2.5 text-[11px] font-extrabold text-white hover:bg-emerald-800 sm:w-auto sm:px-6"
-                          >
-                            Done
-                          </button>
-                        </div>
+                        {!isLockedProject && (
+                          <div className="flex justify-end border-t border-slate-200 pt-4">
+                            <button
+                              type="button"
+                              onClick={() => handleProjectDone(project, index)}
+                              className="w-full rounded-md bg-emerald-700 px-4 py-2.5 text-[11px] font-extrabold text-white hover:bg-emerald-800 sm:w-auto sm:px-6"
+                            >
+                              Done
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1220,7 +1352,7 @@ export default function OrganizationPlanModal({
 
           <footer className="flex flex-col-reverse gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-end sm:px-6">
             <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 sm:mr-auto">
-              {saveState === "saving" && (
+              {!isAppendMode && saveState === "saving" && (
                 <>
                   <LoaderCircle
                     className="h-3.5 w-3.5 animate-spin"
@@ -1229,10 +1361,10 @@ export default function OrganizationPlanModal({
                   Saving draft...
                 </>
               )}
-              {saveState === "saved" && lastSavedAt && (
+              {!isAppendMode && saveState === "saved" && lastSavedAt && (
                 <>Draft saved {formatSavedTime(lastSavedAt)}</>
               )}
-              {saveState === "error" && (
+              {!isAppendMode && saveState === "error" && (
                 <button
                   type="button"
                   onClick={handleSaveDraft}
@@ -1241,9 +1373,9 @@ export default function OrganizationPlanModal({
                   Draft not saved. Retry
                 </button>
               )}
-              {saveState === "idle" && hasUnsavedChanges && (
-                <>Unsaved changes</>
-              )}
+              {!isAppendMode &&
+                saveState === "idle" &&
+                hasUnsavedChanges && <>Unsaved changes</>}
             </div>
             <button
               type="button"
@@ -1279,9 +1411,11 @@ export default function OrganizationPlanModal({
               )}
               {isSaving
                 ? "Saving..."
-                : isDraftMode
-                  ? "Submit for review"
-                  : "Save changes"}
+                : isAppendMode
+                  ? "Submit new project for review"
+                  : isDraftMode
+                    ? "Submit for review"
+                    : "Save changes"}
             </button>
             {!isEditing && (
               <button

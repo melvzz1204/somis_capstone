@@ -607,8 +607,10 @@ const normalizePlanProject = (project) => {
   const budgetBreakdown = budgetItems
     .map((item) => `${item.description}: PHP ${formatPlanAmount(item.amount)}`)
     .join("\n");
+  const id = String(project?._id || "").trim();
 
   return {
+    ...(mongoose.isValidObjectId(id) ? { _id: id } : {}),
     programService: String(project?.programService || "").trim(),
     title: String(project?.title || "").trim(),
     objectiveItems,
@@ -760,6 +762,173 @@ const validatePlan = (documentType, plan) => {
   }
 
   return { data: { vision, mission, backgrounder, projects } };
+};
+
+const PLAN_REVIEW_FIELDS = [
+  "presidentReview",
+  "adviserReview",
+  "deanReview",
+  "directorReview",
+  "ovpsasReview",
+];
+
+const toPlainDocumentValue = (value) =>
+  value && typeof value.toObject === "function" ? value.toObject() : value;
+
+// Compare only the content of a plan project. Approval metadata and the
+// subdocument id are deliberately excluded so a locked project cannot be
+// changed by editing those fields.
+const planProjectSignature = (project) => {
+  const { _id, ...content } = normalizePlanProject(project || {});
+  return JSON.stringify(content);
+};
+
+const snapshotApprovedVersion = (document) => {
+  const snapshot = {
+    title: document.title,
+    plan: toPlainDocumentValue(document.plan),
+    totalBudget: Number(document.totalBudget || 0),
+    approvedAt: document.approvedAt,
+    approvedBy: document.approvedBy,
+    preparedBy: toPlainDocumentValue(document.preparedBy),
+  };
+  PLAN_REVIEW_FIELDS.forEach((field) => {
+    snapshot[field] = toPlainDocumentValue(document[field]);
+  });
+  return snapshot;
+};
+
+// Restores the exact previously approved state. Used when a rejected project
+// batch is discarded.
+const restoreApprovedSnapshot = (document) => {
+  const snapshot = document.approvedSnapshot;
+  if (!snapshot) return false;
+
+  document.plan = toPlainDocumentValue(snapshot.plan);
+  document.totalBudget = Number(snapshot.totalBudget || 0);
+  if (snapshot.title) document.title = snapshot.title;
+  document.approvedAt = snapshot.approvedAt;
+  document.approvedBy = snapshot.approvedBy;
+  document.preparedBy =
+    toPlainDocumentValue(snapshot.preparedBy) || document.preparedBy;
+  PLAN_REVIEW_FIELDS.forEach((field) => {
+    document[field] = toPlainDocumentValue(snapshot[field]);
+  });
+  document.status = "Approved";
+  document.approvedSnapshot = undefined;
+  return true;
+};
+
+const markAllProjectsApproved = (document) => {
+  (document.plan?.projects || []).forEach((project) => {
+    project.approvalStatus = "Approved";
+  });
+};
+
+const markAddedBatchStatus = (document, status) => {
+  const lockedCount = Number(document.lockedProjectCount || 0);
+  (document.plan?.projects || []).forEach((project, index) => {
+    if (index >= lockedCount) project.approvalStatus = status;
+  });
+};
+
+// Rebuilds the projects array for an approved plan. The first lockedCount
+// projects must match the stored content exactly; only projects after that
+// point may be added, edited, or removed.
+const buildAddedProjects = ({
+  existingProjects = [],
+  submittedProjects = [],
+  lockedCount = 0,
+  user,
+  batchStatus = "Pending",
+}) => {
+  if (!submittedProjects.length || submittedProjects.length <= lockedCount) {
+    return { error: "Add at least one new project before submitting." };
+  }
+
+  const now = new Date();
+  const existingList = existingProjects.map(toPlainDocumentValue);
+  const editableById = new Map();
+  existingList.forEach((project, index) => {
+    if (index >= lockedCount && project?._id) {
+      editableById.set(String(project._id), project);
+    }
+  });
+  const usedEditableIds = new Set();
+  const projects = [];
+
+  for (let index = 0; index < submittedProjects.length; index += 1) {
+    const submitted = submittedProjects[index];
+    const normalized = normalizePlanProject(submitted || {});
+    const { _id: submittedId, ...content } = normalized;
+
+    if (index < lockedCount) {
+      const existing = existingList[index];
+      if (
+        !existing ||
+        planProjectSignature(existing) !== planProjectSignature(submitted)
+      ) {
+        return { error: "Approved projects cannot be edited or removed." };
+      }
+      projects.push({
+        ...content,
+        _id: existing._id,
+        addedAfterApproval: Boolean(existing.addedAfterApproval),
+        addedAt: existing.addedAt,
+        addedBy: existing.addedBy,
+        approvalStatus: "Approved",
+      });
+      continue;
+    }
+
+    const existingEditable =
+      submittedId && !usedEditableIds.has(String(submittedId))
+        ? editableById.get(String(submittedId))
+        : null;
+
+    if (existingEditable) {
+      usedEditableIds.add(String(submittedId));
+      projects.push({
+        ...content,
+        _id: existingEditable._id,
+        addedAfterApproval: true,
+        addedAt: existingEditable.addedAt || now,
+        addedBy: existingEditable.addedBy || user?._id,
+        approvalStatus: batchStatus,
+      });
+    } else {
+      projects.push({
+        ...content,
+        addedAfterApproval: true,
+        addedAt: now,
+        addedBy: user?._id,
+        approvalStatus: batchStatus,
+      });
+    }
+  }
+
+  return { projects };
+};
+
+const shapeApprovedSnapshot = (document) => {
+  const snapshot = document.approvedSnapshot || {};
+  return {
+    _id: document._id,
+    title: snapshot.title || document.title,
+    documentType: document.documentType,
+    schoolYear: document.schoolYear,
+    plan: toPlainDocumentValue(snapshot.plan) || {
+      vision: "",
+      mission: "",
+      backgrounder: "",
+      projects: [],
+    },
+    totalBudget: Number(snapshot.totalBudget || 0),
+    approvedAt: snapshot.approvedAt,
+    approvedBy: snapshot.approvedBy,
+    status: "Approved",
+    isPreviousApprovedVersion: true,
+  };
 };
 
 // Drafts keep the Organization Plan editable before it is submitted. Only the
@@ -961,18 +1130,27 @@ const createOrganizationDocument = async (req, res) => {
         org: req.user.organization,
         documentType: "Activity Plan",
         schoolYear: activePeriod.academicYear,
-        status: { $ne: "Rejected" },
-      }).select("_id title status createdBy");
-      if (existingPlan) {
+      }).select("_id title status createdBy projectsLockedAt approvedSnapshot");
+      if (
+        existingPlan &&
+        (existingPlan.status !== "Rejected" ||
+          existingPlan.projectsLockedAt ||
+          existingPlan.approvedSnapshot)
+      ) {
         removeFiles(uploadedFiles);
         const isOtherOfficersDraft =
           existingPlan.status === "Draft" &&
           String(existingPlan.createdBy || "") !== String(req.user._id);
+        const isLockedPlan = Boolean(
+          existingPlan.projectsLockedAt || existingPlan.approvedSnapshot,
+        );
         return res.status(409).json({
           success: false,
           message: isOtherOfficersDraft
             ? `An unfinished draft for AY ${activePeriod.academicYear} is being prepared by another officer. Ask them to continue or delete it.`
-            : `An Organization Plan for AY ${activePeriod.academicYear} already exists. Edit or delete the current submission instead.`,
+            : isLockedPlan
+              ? `An approved Organization Plan for AY ${activePeriod.academicYear} already exists. Add a project to it instead of creating a new plan.`
+              : `An Organization Plan for AY ${activePeriod.academicYear} already exists. Edit or delete the current submission instead.`,
         });
       }
     }
@@ -1180,7 +1358,23 @@ const updateOrganizationDocument = async (req, res) => {
       });
     }
 
-    if (!OPEN_STATUSES.includes(document.status)) {
+    const requestedAction = String(req.body.action || "")
+      .trim()
+      .toLowerCase();
+    const isActivityPlan = document.documentType === "Activity Plan";
+    const isApprovedPlan = isActivityPlan && document.status === "Approved";
+    const isLockedPlan =
+      isActivityPlan &&
+      (Boolean(document.projectsLockedAt) ||
+        isApprovedPlan ||
+        Boolean(document.approvedSnapshot));
+    const canEditLockedPlan =
+      isLockedPlan &&
+      (isApprovedPlan ||
+        document.status === "Rejected" ||
+        document.status.startsWith("Pending "));
+
+    if (!OPEN_STATUSES.includes(document.status) && !canEditLockedPlan) {
       removeFiles(uploadedFiles);
       return res.status(409).json({
         success: false,
@@ -1189,15 +1383,55 @@ const updateOrganizationDocument = async (req, res) => {
       });
     }
 
-    const requestedAction = String(req.body.action || "")
-      .trim()
-      .toLowerCase();
+    if (isLockedPlan) {
+      if (!["add-projects", "discard"].includes(requestedAction)) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message:
+            "An approved Organization Plan can only be changed by adding a new project.",
+        });
+      }
+      if (
+        requestedAction === "discard" &&
+        (document.status !== "Rejected" || !document.approvedSnapshot)
+      ) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message: "Only a rejected new project can be discarded.",
+        });
+      }
+    }
+
     const saveAsDraft = requestedAction === "draft";
     if (saveAsDraft && document.status !== "Draft") {
       removeFiles(uploadedFiles);
       return res.status(409).json({
         success: false,
         message: "Draft save is only available for draft submissions.",
+      });
+    }
+
+    if (isLockedPlan && requestedAction === "discard") {
+      const discardPeriod = await getCurrentAcademicPeriod();
+      if (discardPeriod.academicYear !== document.schoolYear) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message: `This Organization Plan is for AY ${document.schoolYear} and can no longer be changed.`,
+        });
+      }
+      restoreApprovedSnapshot(document);
+      await document.save();
+      await populateSavedDocument(document);
+      removeFiles(uploadedFiles);
+      await markDocumentSeen(req.user._id, document);
+      return res.json({
+        success: true,
+        message:
+          "New project removed. The previously approved Organization Plan is back in effect.",
+        data: document,
       });
     }
 
@@ -1232,6 +1466,66 @@ const updateOrganizationDocument = async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: validation.error });
+    }
+
+    if (isLockedPlan) {
+      const sameText = (left, right) =>
+        String(left || "").trim() === String(right || "").trim();
+      const storedPlan = document.plan || {};
+      if (
+        !sameText(validation.data.title, document.title) ||
+        !sameText(validation.data.plan?.vision, storedPlan.vision) ||
+        !sameText(validation.data.plan?.mission, storedPlan.mission) ||
+        !sameText(validation.data.plan?.backgrounder, storedPlan.backgrounder)
+      ) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message:
+            "Only new projects can be added to an approved Organization Plan. Existing details cannot be changed.",
+        });
+      }
+      if (period.academicYear !== document.schoolYear) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message: `This Organization Plan is for AY ${document.schoolYear} and can no longer be changed.`,
+        });
+      }
+
+      if (!document.projectsLockedAt) {
+        document.projectsLockedAt = document.approvedAt || new Date();
+        const snapshotCount =
+          document.approvedSnapshot?.plan?.projects?.length || 0;
+        document.lockedProjectCount = snapshotCount
+          ? snapshotCount
+          : (document.plan?.projects || []).length;
+      }
+      if (isApprovedPlan) {
+        document.approvedSnapshot = snapshotApprovedVersion(document);
+        document.lockedProjectCount = (document.plan?.projects || []).length;
+      }
+      if (!Number(document.lockedProjectCount || 0)) {
+        const snapshotCount =
+          document.approvedSnapshot?.plan?.projects?.length || 0;
+        if (snapshotCount) document.lockedProjectCount = snapshotCount;
+      }
+
+      const added = buildAddedProjects({
+        existingProjects: document.plan?.projects || [],
+        submittedProjects: validation.data.plan?.projects || [],
+        lockedCount: Number(document.lockedProjectCount || 0),
+        user: req.user,
+        batchStatus: "Pending",
+      });
+      if (added.error) {
+        removeFiles(uploadedFiles);
+        return res.status(409).json({
+          success: false,
+          message: added.error,
+        });
+      }
+      validation.data.plan.projects = added.projects;
     }
 
     const accomplishment =
@@ -1315,6 +1609,16 @@ const updateOrganizationDocument = async (req, res) => {
       if (document.documentType === "Activity Plan") {
         document.preparedBy = buildPreparedBy(req.user);
       }
+    } else if (isLockedPlan) {
+      document.status = getInitialStatus(document.documentType, req.user.role);
+      document.preparedBy = buildPreparedBy(req.user);
+      document.presidentReview = undefined;
+      document.adviserReview = undefined;
+      document.deanReview = undefined;
+      document.directorReview = undefined;
+      document.ovpsasReview = undefined;
+      document.approvedAt = undefined;
+      document.approvedBy = undefined;
     } else if (isDraft || isResubmission) {
       document.status = getInitialStatus(document.documentType, req.user.role);
       if (document.documentType === "Activity Plan") {
@@ -1355,11 +1659,13 @@ const updateOrganizationDocument = async (req, res) => {
       success: true,
       message: saveAsDraft
         ? `${documentTypeLabel(document.documentType)} draft saved.`
-        : isDraft
-          ? `${documentTypeLabel(document.documentType)} submitted for review.`
-          : isResubmission
-            ? `${documentTypeLabel(document.documentType)} revised and resubmitted for review.`
-            : `${documentTypeLabel(document.documentType)} updated successfully.`,
+        : isLockedPlan
+          ? `${documentTypeLabel(document.documentType)} new project submitted for review.`
+          : isDraft
+            ? `${documentTypeLabel(document.documentType)} submitted for review.`
+            : isResubmission
+              ? `${documentTypeLabel(document.documentType)} revised and resubmitted for review.`
+              : `${documentTypeLabel(document.documentType)} updated successfully.`,
       data: document,
     });
   } catch (error) {
@@ -1458,6 +1764,20 @@ const reviewOrganizationDocument = async (req, res) => {
     if (document.status === "Approved") {
       document.approvedAt = new Date();
       document.approvedBy = req.user._id;
+      if (document.documentType === "Activity Plan") {
+        markAllProjectsApproved(document);
+        document.projectsLockedAt =
+          document.projectsLockedAt || document.approvedAt;
+        document.lockedProjectCount =
+          (document.plan?.projects || []).length;
+        document.approvedSnapshot = undefined;
+      }
+    } else if (
+      document.status === "Rejected" &&
+      document.documentType === "Activity Plan" &&
+      document.approvedSnapshot
+    ) {
+      markAddedBatchStatus(document, "Rejected");
     }
     await document.save();
     await populateSavedDocument(document);
@@ -1506,6 +1826,13 @@ const deleteOrganizationDocument = async (req, res) => {
             : "Your account cannot delete this organization document.",
       });
     }
+    if (document.projectsLockedAt || document.approvedSnapshot) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "An approved Organization Plan cannot be deleted. Add a project instead.",
+      });
+    }
     if (!OPEN_STATUSES.includes(document.status)) {
       return res.status(409).json({
         success: false,
@@ -1548,7 +1875,7 @@ const removeOrganizationDocumentFiles = async (organizationId) => {
 // resolutions for that organization.
 const getApprovedOrganizationPlan = async (organizationId, academicYear) => {
   if (!organizationId || !academicYear) return null;
-  return OrganizationDocument.findOne({
+  const approved = await OrganizationDocument.findOne({
     org: organizationId,
     documentType: "Activity Plan",
     schoolYear: academicYear,
@@ -1557,6 +1884,19 @@ const getApprovedOrganizationPlan = async (organizationId, academicYear) => {
     .sort({ approvedAt: -1, updatedAt: -1 })
     .populate("approvedBy", "name email role")
     .lean();
+  if (approved) return approved;
+
+  // While a newly added project batch is under review or was rejected, the
+  // organization keeps using the last approved version.
+  const snapshot = await OrganizationDocument.findOne({
+    org: organizationId,
+    documentType: "Activity Plan",
+    schoolYear: academicYear,
+    approvedSnapshot: { $exists: true, $ne: null },
+  })
+    .sort({ "approvedSnapshot.approvedAt": -1, updatedAt: -1 })
+    .lean();
+  return snapshot ? shapeApprovedSnapshot(snapshot) : null;
 };
 
 const getPlanProjectBudget = (project = {}) => {
@@ -2034,6 +2374,12 @@ module.exports = {
   buildAccomplishmentPayload,
   validateFields,
   validateDraftFields,
+  buildAddedProjects,
+  markAddedBatchStatus,
+  markAllProjectsApproved,
+  snapshotApprovedVersion,
+  restoreApprovedSnapshot,
+  shapeApprovedSnapshot,
   removeFiles,
   removeOrganizationDocumentFiles,
   getApprovedOrganizationPlan,

@@ -5,6 +5,7 @@ const mongoose = require("mongoose");
 const Meeting = require("../src/models/Meeting");
 const {
   applyAudienceScope,
+  normalizeTargetProgram,
   withViewedFlag,
 } = require("../src/controllers/meetingController");
 
@@ -85,3 +86,12 @@ test("withViewedFlag strips the raw viewer list from responses", () => {
   assert.equal(meeting.title, "Assembly");
   assert.equal(meeting.viewed, true);
 });
+
+test("normalizeTargetProgram stores the same acronym as the audience list", () => {
+  assert.equal(normalizeTargetProgram("BSIS"), "BSIS");
+  assert.equal(normalizeTargetProgram("BSIT"), "BSIT");
+  assert.equal(normalizeTargetProgram("BS Information Systems"), "BSIS");
+  assert.equal(normalizeTargetProgram("BS Information Technology"), "BSIT");
+  assert.equal(normalizeTargetProgram(""), "");
+});
+

@@ -209,41 +209,39 @@ export default function ResolutionReview({
   return (
     <div className="space-y-4">
       <div className="border-b border-slate-200 pb-4">
-        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-          <div>
-            <h3 className="text-base font-bold text-[#4A0E17]">
-              {config.title}
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-500">{config.description}</p>
-          </div>
-          <div
-            className="flex w-full rounded-lg border border-slate-200 bg-slate-50 p-1 sm:w-auto"
-            role="group"
-            aria-label="Filter resolutions by status"
-          >
-            {filterOptions.map((option) => {
-              const count =
-                option === "All"
-                  ? resolutions.length
-                  : resolutions.filter((item) => item.status === option).length;
+        <div>
+          <h3 className="text-base font-bold text-[#4A0E17]">
+            {config.title}
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500">{config.description}</p>
+        </div>
+        <div
+          className="mt-3 flex w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-1 sm:w-fit"
+          role="group"
+          aria-label="Filter resolutions by status"
+        >
+          {filterOptions.map((option) => {
+            const count =
+              option === "All"
+                ? resolutions.length
+                : resolutions.filter((item) => item.status === option).length;
 
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setStatusFilter(option)}
-                  aria-pressed={statusFilter === option}
-                  className={`flex-1 rounded-md px-3 py-1.5 text-[11px] font-bold transition-colors sm:flex-none ${
-                    statusFilter === option
-                      ? "bg-[#4A0E17] text-white shadow-sm"
-                      : "text-slate-600 hover:bg-white hover:text-[#4A0E17]"
-                  }`}
-                >
-                  {option} <span className="ml-0.5 opacity-70">({count})</span>
-                </button>
-              );
-            })}
-          </div>
+            return (
+              <button
+                key={option}
+                type="button"
+                onClick={() => setStatusFilter(option)}
+                aria-pressed={statusFilter === option}
+                className={`flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-[11px] font-bold transition-colors sm:flex-none ${
+                  statusFilter === option
+                    ? "bg-[#4A0E17] text-white shadow-sm"
+                    : "text-slate-600 hover:bg-white hover:text-[#4A0E17]"
+                }`}
+              >
+                {option} <span className="ml-0.5 opacity-70">({count})</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 

@@ -1796,13 +1796,6 @@ export default function OrgDashboard() {
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => loadFeeDrives(true)}
-                      className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                    >
-                      Refresh
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setIsDuesTypeManagerOpen(true)}
                       className="rounded-xl border border-[#4A0E17]/30 bg-white px-3 py-2.5 text-xs font-bold text-[#4A0E17] hover:bg-[#4A0E17]/5"
                     >

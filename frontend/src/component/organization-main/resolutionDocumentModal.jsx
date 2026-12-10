@@ -410,12 +410,6 @@ export default function ResolutionDocumentModal({ resolution, onClose }) {
                     <Detail label="Dues Collection">
                       {formatCurrency(proposal.duesCollectionAmount)} per
                       student
-                      {proposal.duesCollectionCategoryLabel
-                        ? ` · ${proposal.duesCollectionCategoryLabel}`
-                        : ""}
-                      {proposal.duesCollectionTitle
-                        ? ` · ${proposal.duesCollectionTitle}`
-                        : ""}
                     </Detail>
                   )}
                 <div className="sm:col-span-2">

@@ -193,6 +193,7 @@ const feeSchema = new mongoose.Schema(
 feeSchema.index({ org: 1, status: 1, dueDate: 1 });
 feeSchema.index({ org: 1, "targetMembers.member": 1 });
 feeSchema.index({ org: 1, "targetMembers.student": 1 });
+feeSchema.index({ org: 1, approvalStatus: 1, "targetMembers.email": 1 });
 feeSchema.index({ org: 1, resolution: 1 });
 feeSchema.index({ org: 1, duesType: 1 });
 

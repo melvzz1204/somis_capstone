@@ -128,6 +128,65 @@ const addMemberToActiveFeesSafe = async (member, deps = {}) => {
   }
 };
 
+// Removes a member from every open dues collection and refreshes the totals.
+// Used when a roster row is deleted so the dues list does not keep a student
+// that no longer belongs to the organization.
+const removeMemberFromFeeTargets = async (member, deps = {}) => {
+  const FeeModel = deps.Fee || Fee;
+  const resolveOrganizationIds =
+    deps.getMemberOrganizationIds || getMemberOrganizationIds;
+  const isEmailOnly = typeof member === "string";
+  const email = normalizeEmail(isEmailOnly ? member : member?.email);
+  const organizationRef = isEmailOnly ? deps.organization : member?.organization;
+
+  if (!email || !organizationRef) {
+    return { updated: 0, feeIds: [] };
+  }
+
+  const organizationIds = await resolveOrganizationIds(organizationRef);
+  if (!organizationIds.length) {
+    return { updated: 0, feeIds: [] };
+  }
+
+  const fees = await FeeModel.find({
+    org: { $in: organizationIds },
+    status: { $nin: ["archived", "closed"] },
+    "targetMembers.email": email,
+  });
+  if (!fees.length) {
+    return { updated: 0, feeIds: [] };
+  }
+
+  const updatedFeeIds = [];
+  for (const fee of fees) {
+    const current = Array.isArray(fee.targetMembers) ? fee.targetMembers : [];
+    const next = current.filter(
+      (entry) => normalizeEmail(entry?.email) !== email,
+    );
+    if (next.length === current.length) continue;
+
+    fee.targetMembers = next;
+    fee.targetMemberCount = next.length;
+    fee.expectedCollection = roundMoney(
+      next.length * Number(fee.amount || 0),
+    );
+    await fee.save();
+    updatedFeeIds.push(fee._id);
+  }
+
+  return { updated: updatedFeeIds.length, feeIds: updatedFeeIds };
+};
+
+// Roster writes should never fail because dues syncing failed. Log and move on.
+const removeMemberFromFeeTargetsSafe = async (member, deps = {}) => {
+  try {
+    return await removeMemberFromFeeTargets(member, deps);
+  } catch (error) {
+    console.error("Fee target cleanup after member deletion failed:", error);
+    return { updated: 0, feeIds: [], error };
+  }
+};
+
 module.exports = {
   EXCLUDED_ROLES,
   normalizeEmail,
@@ -139,4 +198,6 @@ module.exports = {
   mergeMemberIntoFeeTargets,
   addMemberToActiveFees,
   addMemberToActiveFeesSafe,
+  removeMemberFromFeeTargets,
+  removeMemberFromFeeTargetsSafe,
 };

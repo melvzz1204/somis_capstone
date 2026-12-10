@@ -87,8 +87,8 @@ router.post(
   authorize("adviser"),
   memberController.createOfficerAccount,
 );
-// Allow / revoke a student's ability to edit their own academic details after
-// they already have attendance or dues activity.
+// Allow / revoke a student's ability to edit their own account details after
+// they have attendance, dues payments, or an approved dues collection.
 router.patch(
   "/:id/academic-unlock",
   protect,

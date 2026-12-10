@@ -78,10 +78,37 @@ const removeVerificationFile = (fileOrDocument) => {
   }
 };
 
+// Resolve a stored verification document to an existing file. The upload
+// middlewares have historically run with different working directories, so
+// fall back to the backend uploads folder and the current working directory.
+const resolveVerificationFilePath = (fileOrDocument) => {
+  const storedPath = String(fileOrDocument?.path || "").trim();
+  const filename = path.basename(
+    String(fileOrDocument?.filename || storedPath).trim(),
+  );
+  if (!filename) return "";
+
+  const candidates = [
+    storedPath ? path.join(process.cwd(), storedPath) : "",
+    path.join(process.cwd(), "uploads", "student-verification", filename),
+    path.join(
+      __dirname,
+      "..",
+      "..",
+      "uploads",
+      "student-verification",
+      filename,
+    ),
+  ].filter(Boolean);
+
+  return candidates.find((candidate) => fs.existsSync(candidate)) || "";
+};
+
 module.exports = studentVerificationUpload;
 module.exports.verificationFields = verificationFields;
 module.exports.toVerificationDocument = toVerificationDocument;
 module.exports.removeVerificationFile = removeVerificationFile;
+module.exports.resolveVerificationFilePath = resolveVerificationFilePath;
 module.exports.MAX_VERIFICATION_FILES = MAX_VERIFICATION_FILES;
 module.exports.MAX_VERIFICATION_FILE_SIZE = MAX_VERIFICATION_FILE_SIZE;
 module.exports.allowedFileTypes = allowedFileTypes;

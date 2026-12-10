@@ -158,8 +158,9 @@ export default function OrganizationMembers({
   const canManageOfficers =
     !isMemberDirectory && !readOnly && user?.role === "adviser";
   // Advisers and organization presidents can unlock a linked student's
-  // academic details (section, year level, program) after attendance or dues
-  // activity. This is independent of editing the roster row itself.
+  // account details (section, year level, program) after attendance, dues
+  // payments, or an approved dues collection. This is independent of editing
+  // the roster row itself.
   const canUnlockAcademics =
     !readOnly && ["adviser", "org_admin"].includes(user?.role);
   const orgType =
@@ -743,9 +744,21 @@ export default function OrganizationMembers({
     }
   };
 
-  // Allow / revoke a student's ability to edit their own academic details.
+  // Allow / revoke a student's ability to edit their own account details.
   const handleToggleAcademicUnlock = async (officer) => {
     const nextUnlocked = !officer.academicEditUnlocked;
+    if (nextUnlocked) {
+      const confirmed = await confirmDialog({
+        title: "Unlock this student's account?",
+        message:
+          "Unlocking lets the student edit their program, year level, and section.\n\nThose details may already be locked because of an approved dues collection, attendance, or dues payment records. Only unlock when the correction is verified.",
+        confirmLabel: "Unlock Account",
+        cancelLabel: "Cancel",
+        tone: "warning",
+      });
+      if (!confirmed) return;
+    }
+
     setUnlockingMemberId(officer._id || officer.id);
     try {
       await API.patch(`/orgmembers/${officer._id}/academic-unlock`, {
@@ -760,14 +773,14 @@ export default function OrganizationMembers({
       );
       showToast?.(
         nextUnlocked
-          ? "Academic editing unlocked for this student."
-          : "Academic editing locked for this student.",
+          ? "Account unlocked. The student can now edit their academic details."
+          : "Account locked for this student.",
         "success",
       );
     } catch (err) {
-      console.error("Failed to update academic lock:", err);
+      console.error("Failed to update account lock:", err);
       showToast?.(
-        err.message || "Failed to update the academic lock.",
+        err.message || "Failed to update the account lock.",
         "error",
       );
     } finally {
@@ -985,7 +998,7 @@ export default function OrganizationMembers({
                               unlockingMemberId ===
                               (officer._id || officer.id)
                             }
-                            title="Allow or block this student from editing their section, year level, and program."
+                            title="Allow or block this student from editing their program, year level, and section."
                             className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer text-[11px] font-semibold disabled:opacity-50 ${
                               officer.academicEditUnlocked
                                 ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/60"
@@ -993,8 +1006,8 @@ export default function OrganizationMembers({
                             }`}
                           >
                             {officer.academicEditUnlocked
-                              ? "Lock Academic"
-                              : "Unlock Academic"}
+                              ? "Lock Account"
+                              : "Unlock Account"}
                           </button>
                         )}
                         {canRowManage(officer) && (

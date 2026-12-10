@@ -23,7 +23,7 @@ const {
 } = require("./orgMemberController");
 const { processAvatar } = require("../util/avatar");
 const {
-  hasAcademicActivity,
+  getAcademicActivity,
   buildStudentProfilePayload,
 } = require("../util/academicInfoLock");
 
@@ -251,6 +251,11 @@ exports.registerStudent = async (req, res) => {
         : toVerificationDocument(corVerificationFile),
     });
 
+    // The profile now references these files. Keep them even if a later step
+    // (roster sync, email, etc.) fails, otherwise the saved paths point to
+    // deleted files and the adviser cannot open the documents.
+    keepVerificationFiles = true;
+
     // 8. Add or synchronize the student in the organization's official roster.
     await Member.findOneAndUpdate(
       {
@@ -364,8 +369,6 @@ exports.registerStudent = async (req, res) => {
         );
       }
     }
-
-    keepVerificationFiles = !isInstitutionalEmail;
 
     return res.status(201).json({
       success: true,
@@ -602,8 +605,9 @@ exports.updateStudentAccount = async (req, res) => {
       }
     }
 
-    // Academic details are protected once the student has attendance or dues
-    // activity. An officer must unlock editing first (per student).
+    // Academic details are protected once the student has attendance, dues
+    // payments, or an approved dues collection targeting them. An adviser must
+    // unlock editing first (per student).
     const academicFieldsChanging =
       (normalizedProgram !== undefined &&
         normalizedProgram !== profile.program) ||
@@ -612,20 +616,29 @@ exports.updateStudentAccount = async (req, res) => {
       (normalizedYearLevel !== undefined &&
         normalizedYearLevel !== profile.yearLevel);
 
-    if (academicFieldsChanging) {
-      const locked =
-        !profile.academicEditUnlocked &&
-        (await hasAcademicActivity(profile.user));
-      if (locked) {
+    if (academicFieldsChanging && !profile.academicEditUnlocked) {
+      const activity = await getAcademicActivity(profile.user);
+      if (activity.hasActivity) {
         return res.status(409).json({
           code: "ACADEMIC_INFO_LOCKED",
-          message:
-            "Your section, year level, and program are locked because you already have attendance or dues payment records. Ask your organization officer to unlock them first.",
+          message: activity.approvedDues
+            ? "Your section, year level, and program are locked because your organization already has an approved dues collection. Ask your adviser to unlock them first."
+            : "Your section, year level, and program are locked because you already have attendance or dues payment records. Ask your adviser to unlock them first.",
         });
       }
     }
 
     if (normalizedProgram !== undefined) profile.program = normalizedProgram;
+    if (normalizedProgram) {
+      // Keep the profile's college aligned with the catalog program the
+      // student selected. Custom program names keep the current college.
+      const college = await College.findOne({
+        "programs.name": normalizedProgram,
+      })
+        .select("name")
+        .lean();
+      if (college?.name) profile.college = college.name;
+    }
     if (normalizedSection !== undefined) profile.section = normalizedSection;
     if (normalizedYearLevel !== undefined)
       profile.yearLevel = normalizedYearLevel;
@@ -849,9 +862,11 @@ exports.resubmitStudentVerification = async (req, res) => {
       });
     }
 
-    // Replace the previous documents instead of keeping stale copies.
-    removeVerificationFile(profile.idDocument);
-    removeVerificationFile(profile.corDocument);
+    // Replace the previous documents instead of keeping stale copies. Keep
+    // the old files until the new profile save succeeds so a failed save does
+    // not delete documents the profile still references.
+    const previousIdDocument = profile.idDocument;
+    const previousCorDocument = profile.corDocument;
 
     profile.idDocument = toVerificationDocument(idFile);
     profile.corDocument = toVerificationDocument(corFile);
@@ -864,6 +879,9 @@ exports.resubmitStudentVerification = async (req, res) => {
       reviewedBy: null,
     };
     await profile.save();
+
+    removeVerificationFile(previousIdDocument);
+    removeVerificationFile(previousCorDocument);
 
     await Member.updateOne(
       {

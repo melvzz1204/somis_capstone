@@ -6,6 +6,15 @@ const YEAR_LEVEL_NUMBER = {
   "5th Year": "5",
 };
 
+// Canonical year levels used by student profiles and roster records.
+export const YEAR_LEVEL_OPTIONS = [
+  "1st Year",
+  "2nd Year",
+  "3rd Year",
+  "4th Year",
+  "5th Year+",
+];
+
 export function getProgramAcronym(programName = "") {
   const words = String(programName).trim().split(/\s+/).filter(Boolean);
 

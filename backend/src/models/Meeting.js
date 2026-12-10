@@ -35,7 +35,13 @@ const meetingSchema = new mongoose.Schema(
       index: true,
     },
     // Optional narrowing of the audience. Empty means "all" within the
-    // selected audience (e.g. every year level / every section).
+    // selected audience (e.g. every program / year level / section).
+    targetProgram: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+      default: "",
+    },
     targetYear: {
       type: String,
       trim: true,

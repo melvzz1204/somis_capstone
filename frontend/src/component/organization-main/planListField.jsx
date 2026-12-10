@@ -17,6 +17,7 @@ export default function PlanListField({
   maxEntries,
   rows = 3,
   maxRows = 8,
+  readOnly = false,
 }) {
   const textareaRef = useRef(null);
   const text = joinEntries(value);
@@ -85,14 +86,19 @@ export default function PlanListField({
         id={id}
         ref={textareaRef}
         value={text}
-        onChange={handleChange}
-        onPaste={handlePaste}
+        onChange={readOnly ? undefined : handleChange}
+        onPaste={readOnly ? undefined : handlePaste}
+        readOnly={readOnly}
         rows={rows}
         placeholder={placeholder}
-        className={`mt-1.5 block w-full resize-none overscroll-contain rounded-md border bg-white px-3 py-2 text-sm leading-6 text-slate-900 outline-none transition focus:ring-2 ${
-          overLimit
-            ? "border-rose-400 focus:border-rose-500 focus:ring-rose-500/15"
-            : "border-slate-300 focus:border-[#4A0E17] focus:ring-[#4A0E17]/10"
+        className={`mt-1.5 block w-full resize-none overscroll-contain rounded-md border px-3 py-2 text-sm leading-6 outline-none transition ${
+          readOnly
+            ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+            : `bg-white text-slate-900 focus:ring-2 ${
+                overLimit
+                  ? "border-rose-400 focus:border-rose-500 focus:ring-rose-500/15"
+                  : "border-slate-300 focus:border-[#4A0E17] focus:ring-[#4A0E17]/10"
+              }`
         }`}
       />
       <p
@@ -100,11 +106,13 @@ export default function PlanListField({
           overLimit ? "text-rose-600" : "text-slate-400"
         }`}
       >
-        {overLimit
-          ? `Remove ${filledCount - maxEntries} entr${
-              filledCount - maxEntries === 1 ? "y" : "ies"
-            } to reach the ${maxEntries} entry limit.`
-          : hint}
+        {readOnly
+          ? ""
+          : overLimit
+            ? `Remove ${filledCount - maxEntries} entr${
+                filledCount - maxEntries === 1 ? "y" : "ies"
+              } to reach the ${maxEntries} entry limit.`
+            : hint}
       </p>
     </div>
   );

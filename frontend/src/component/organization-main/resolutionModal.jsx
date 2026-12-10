@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  TrendingUp,
+  Users,
+  Wallet,
+} from "lucide-react";
 import API from "../../api/axios";
 import {
   AUDIENCE_ALL_MEMBERS,
@@ -2896,20 +2905,22 @@ export default function ResolutionModal({
                       {duesSuggestionNeeded &&
                         suggestionCollapsed &&
                         !duesIsManuallyAdjusted && (
-                          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 md:col-span-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-start gap-2">
-                                <CheckCircle2
-                                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
-                                  aria-hidden="true"
-                                />
+                          <div className="overflow-hidden rounded-xl border border-emerald-200 bg-white shadow-sm md:col-span-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-l-4 border-emerald-500 px-4 py-3">
+                              <div className="flex items-start gap-2.5">
+                                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">
+                                  <CheckCircle2
+                                    className="h-4 w-4"
+                                    aria-hidden="true"
+                                  />
+                                </span>
                                 <div>
                                   <p className="text-[10px] font-black uppercase tracking-wide text-emerald-800">
                                     Suggested amount applied
                                   </p>
                                   <p className="mt-0.5 text-[10px] font-semibold text-emerald-900">
                                     {formatPeso(duesSuggestion.rate)} per
-                                    student | Projected{" "}
+                                    student · Projected{" "}
                                     {formatPeso(duesSuggestion.projected)}
                                   </p>
                                 </div>
@@ -2917,7 +2928,7 @@ export default function ResolutionModal({
                               <button
                                 type="button"
                                 onClick={() => setSuggestionCollapsed(false)}
-                                className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-50"
                               >
                                 Show details
                               </button>
@@ -2926,72 +2937,163 @@ export default function ResolutionModal({
                         )}
                       {duesSuggestionNeeded &&
                         (!suggestionCollapsed || duesIsManuallyAdjusted) && (
-                        <div className="rounded-lg border border-[#D4AF37]/40 bg-[#FFF8E1] px-3 py-3 md:col-span-2">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <p className="text-[9px] font-black uppercase tracking-wide text-[#7A610D]">
-                                Suggested Contribution
-                              </p>
-                              <p className="mt-0.5 text-[10px] text-slate-600">
-                                Based on the approved plan budget and the
-                                target students.
-                              </p>
+                        <div className="overflow-hidden rounded-xl border border-[#D4AF37]/50 bg-white shadow-sm md:col-span-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4AF37]/30 bg-[#FFF8E1] px-3 py-2">
+                            <div className="flex items-center gap-2">
+                              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#4A0E17] text-[#F3D27A]">
+                                <Calculator
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </span>
+                              <div>
+                                <p className="text-[8px] font-black uppercase tracking-[0.14em] text-[#7A610D]">
+                                  Suggested Contribution
+                                </p>
+                                <p className="text-[9px] leading-tight text-slate-600">
+                                  Based on the approved plan budget and target
+                                  students.
+                                </p>
+                              </div>
                             </div>
                             <button
                               type="button"
                               onClick={applySuggestedDuesAmount}
-                              className="rounded-lg border border-[#4A0E17]/30 bg-white px-3 py-1.5 text-[10px] font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5"
+                              className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#4A0E17] px-2.5 py-1.5 text-[10px] font-extrabold text-[#F3D27A] shadow-sm transition hover:bg-[#601520]"
                             >
                               Use suggested amount
+                              <ArrowRight
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
                             </button>
                           </div>
-                          <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] text-slate-600 sm:grid-cols-4">
-                            <div>
-                              Plan budget
-                              <span className="mt-0.5 block font-black text-slate-800">
-                                {formatPeso(duesSuggestion.budget)}
-                              </span>
+
+                          <div className="grid gap-2 px-3 py-2.5 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,2fr)]">
+                            <div className="flex flex-col justify-between rounded-lg border border-[#D4AF37]/50 bg-[#FFF8E1] p-2.5">
+                              <div>
+                                <p className="text-[8px] font-black uppercase tracking-[0.12em] text-[#7A610D]">
+                                  Suggested per student
+                                </p>
+                                <p className="mt-1 text-xl font-black leading-none text-[#4A0E17]">
+                                  {formatPeso(duesSuggestion.rate)}
+                                </p>
+                              </div>
+                              <p className="mt-1.5 flex items-center gap-1 text-[9px] font-semibold text-slate-600">
+                                <Users
+                                  className="h-3 w-3 text-[#7A610D]"
+                                  aria-hidden="true"
+                                />
+                                {duesSuggestion.targetCount} target students
+                              </p>
                             </div>
-                            <div>
-                              Other funding
-                              <span className="mt-0.5 block font-black text-slate-800">
-                                {formatPeso(duesSuggestion.otherFunding)}
-                              </span>
-                            </div>
-                            <div>
-                              Target students
-                              <span className="mt-0.5 block font-black text-slate-800">
-                                {duesSuggestion.targetCount}
-                              </span>
-                            </div>
-                            <div>
-                              Suggested / student
-                              <span className="mt-0.5 block font-black text-[#4A0E17]">
-                                {formatPeso(duesSuggestion.rate)}
-                              </span>
+
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                              <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                                <p className="flex items-center gap-1.5 text-[8px] font-extrabold uppercase tracking-wide text-slate-400">
+                                  <Wallet
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Plan budget
+                                </p>
+                                <p className="mt-0.5 text-xs font-black text-slate-800">
+                                  {formatPeso(duesSuggestion.budget)}
+                                </p>
+                                <p className="mt-0.5 text-[8px] leading-tight text-slate-400">
+                                  Other funding{" "}
+                                  {formatPeso(duesSuggestion.otherFunding)}
+                                </p>
+                              </div>
+
+                              <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                                <p className="flex items-center gap-1.5 text-[8px] font-extrabold uppercase tracking-wide text-slate-400">
+                                  <Calculator
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Required from students
+                                </p>
+                                <p className="mt-0.5 text-xs font-black text-slate-800">
+                                  {formatPeso(duesSuggestion.required)}
+                                </p>
+                                <p className="mt-0.5 text-[8px] leading-tight text-slate-400">
+                                  Plan budget less other funding
+                                </p>
+                              </div>
+
+                              <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+                                <p className="flex items-center gap-1.5 text-[8px] font-extrabold uppercase tracking-wide text-slate-400">
+                                  <TrendingUp
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Projected collection
+                                </p>
+                                <p className="mt-0.5 text-xs font-black text-slate-800">
+                                  {formatPeso(duesSuggestion.projected)}
+                                </p>
+                                <p className="mt-0.5 text-[8px] leading-tight text-slate-400">
+                                  {duesSuggestion.targetCount} x{" "}
+                                  {formatPeso(duesSuggestion.rate)}
+                                </p>
+                              </div>
+
+                              <div
+                                className={`rounded-lg border px-2.5 py-2 ${
+                                  duesSuggestion.surplus > 0
+                                    ? "border-emerald-200 bg-emerald-50"
+                                    : "border-slate-200 bg-slate-50/70"
+                                }`}
+                              >
+                                <p
+                                  className={`flex items-center gap-1.5 text-[8px] font-extrabold uppercase tracking-wide ${
+                                    duesSuggestion.surplus > 0
+                                      ? "text-emerald-700"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  <CheckCircle2
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  {duesSuggestion.surplus > 0
+                                    ? "Surplus"
+                                    : "Balance"}
+                                </p>
+                                <p
+                                  className={`mt-0.5 text-xs font-black ${
+                                    duesSuggestion.surplus > 0
+                                      ? "text-emerald-800"
+                                      : "text-slate-800"
+                                  }`}
+                                >
+                                  {formatPeso(duesSuggestion.surplus)}
+                                </p>
+                                <p
+                                  className={`mt-0.5 text-[8px] leading-tight ${
+                                    duesSuggestion.surplus > 0
+                                      ? "text-emerald-600"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  {duesSuggestion.surplus > 0
+                                    ? "After rounding up"
+                                    : "Exact cover"}
+                                </p>
+                              </div>
                             </div>
                           </div>
-                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-semibold text-slate-600">
-                            <span>
-                              Required from students:{" "}
-                              {formatPeso(duesSuggestion.required)}
-                            </span>
-                            <span>
-                              Projected:{" "}
-                              {formatPeso(duesSuggestion.projected)}
-                            </span>
-                            {duesSuggestion.surplus > 0 && (
-                              <span>
-                                Surplus:{" "}
-                                {formatPeso(duesSuggestion.surplus)}
-                              </span>
-                            )}
-                          </div>
+
                           {duesIsManuallyAdjusted && (
-                            <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] font-semibold text-amber-800">
+                            <div className="flex items-start gap-2 border-t border-amber-200 bg-amber-50 px-3 py-2 text-[9px] font-semibold text-amber-800">
+                              <AlertCircle
+                                className="mt-0.5 h-3 w-3 shrink-0"
+                                aria-hidden="true"
+                              />
                               Manually adjusted. The suggested amount is{" "}
                               {formatPeso(duesSuggestion.rate)} per student.
-                            </p>
+                            </div>
                           )}
                         </div>
                       )}

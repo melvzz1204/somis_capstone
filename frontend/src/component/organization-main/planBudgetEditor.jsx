@@ -16,6 +16,7 @@ export default function PlanBudgetEditor({
   onChange,
   required = true,
   hint = "One row per item. Paste two columns from Excel or a line like Materials = PHP 9,000.",
+  readOnly = false,
 }) {
   const [showPaste, setShowPaste] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -117,12 +118,20 @@ export default function PlanBudgetEditor({
             <input
               id={index === 0 ? id : undefined}
               value={item.description}
-              onChange={(event) =>
-                updateItem(index, "description", event.target.value)
+              onChange={
+                readOnly
+                  ? undefined
+                  : (event) =>
+                      updateItem(index, "description", event.target.value)
               }
+              readOnly={readOnly}
               maxLength={200}
               placeholder="For example: Materials for the cart"
-              className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+              className={`min-w-0 flex-1 rounded-md border px-3 py-2 text-sm outline-none transition ${
+                readOnly
+                  ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                  : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+              }`}
             />
             <div className="relative w-32 shrink-0">
               <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
@@ -132,51 +141,63 @@ export default function PlanBudgetEditor({
                 type="text"
                 inputMode="decimal"
                 value={item.amount}
-                onChange={(event) =>
-                  updateItem(index, "amount", event.target.value)
+                onChange={
+                  readOnly
+                    ? undefined
+                    : (event) =>
+                        updateItem(index, "amount", event.target.value)
                 }
+                readOnly={readOnly}
                 placeholder="0.00"
                 aria-label={`Amount for budget item ${index + 1}`}
-                className="w-full rounded-md border border-slate-300 bg-white py-2 pl-6 pr-3 text-right text-sm text-slate-900 outline-none transition focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                className={`w-full rounded-md border py-2 pl-6 pr-3 text-right text-sm outline-none transition ${
+                  readOnly
+                    ? "cursor-default border-slate-200 bg-slate-100 text-slate-600"
+                    : "border-slate-300 bg-white text-slate-900 focus:border-[#4A0E17] focus:ring-2 focus:ring-[#4A0E17]/10"
+                }`}
               />
             </div>
-            <button
-              type="button"
-              onClick={() => removeRow(index)}
-              title="Remove budget item"
-              aria-label={`Remove budget item ${index + 1}`}
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-rose-600 hover:bg-rose-50"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => removeRow(index)}
+                title="Remove budget item"
+                aria-label={`Remove budget item ${index + 1}`}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
         ))}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={addRow}
-          disabled={isFull}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#4A0E17]/25 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-white"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          Add row
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setShowPaste((current) => !current);
-            setPasteError("");
-          }}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-600 hover:bg-slate-50"
-        >
-          <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
-          {showPaste ? "Hide paste box" : "Paste rows"}
-        </button>
-      </div>
+      {!readOnly && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={addRow}
+            disabled={isFull}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#4A0E17]/25 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-[#4A0E17] hover:bg-[#4A0E17]/5 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-white"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add row
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowPaste((current) => !current);
+              setPasteError("");
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-600 hover:bg-slate-50"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+            {showPaste ? "Hide paste box" : "Paste rows"}
+          </button>
+        </div>
+      )}
 
-      {showPaste && (
+      {!readOnly && showPaste && (
         <div className="mt-2 rounded-md border border-dashed border-slate-300 bg-slate-50 p-2">
           <textarea
             value={pasteText}

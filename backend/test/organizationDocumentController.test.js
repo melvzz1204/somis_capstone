@@ -15,6 +15,9 @@ const {
   getDocumentPeriodFilter,
   validateFields,
   validateDraftFields,
+  buildAddedProjects,
+  markAddedBatchStatus,
+  shapeApprovedSnapshot,
   OPEN_STATUSES,
 } = require("../src/controllers/organizationDocumentController");
 const {
@@ -647,4 +650,128 @@ test("a generated accomplishment narrative satisfies the attachment rule", async
   await document.validate();
   assert.equal(document.accomplishment.stats.activities, 2);
 });
+
+const makeProject = (overrides = {}) => ({
+  title: "Teacher's Day",
+  objectiveItems: ["Honor the faculty."],
+  targetGroups: ["CICS Faculty"],
+  timeFrameStart: "2026-10-03",
+  timeFrameEnd: "2026-10-05",
+  budgetItems: [{ description: "Materials", amount: 5000 }],
+  successIndicators: ["High participation"],
+  responsiblePersons: ["CICSSO President"],
+  ...overrides,
+});
+
+test("buildAddedProjects appends new projects and locks approved ones", () => {
+  const lockedId = new mongoose.Types.ObjectId().toString();
+  const existingProjects = [
+    { _id: lockedId, ...makeProject(), approvalStatus: "Approved" },
+  ];
+  const submittedProjects = [
+    { _id: lockedId, ...makeProject() },
+    {
+      ...makeProject({
+        title: "Leadership Summit",
+        objectiveItems: ["Develop leaders."],
+      }),
+    },
+  ];
+
+  const result = buildAddedProjects({
+    existingProjects,
+    submittedProjects,
+    lockedCount: 1,
+    user: { _id: new mongoose.Types.ObjectId() },
+    batchStatus: "Pending",
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.projects.length, 2);
+  assert.equal(result.projects[0]._id.toString(), lockedId);
+  assert.equal(result.projects[0].approvalStatus, "Approved");
+  assert.equal(result.projects[1].approvalStatus, "Pending");
+  assert.equal(result.projects[1].addedAfterApproval, true);
+  assert.equal(result.projects[1].title, "Leadership Summit");
+});
+
+test("buildAddedProjects rejects edits to an approved project", () => {
+  const lockedId = new mongoose.Types.ObjectId().toString();
+  const existingProjects = [
+    { _id: lockedId, ...makeProject(), approvalStatus: "Approved" },
+  ];
+  const submittedProjects = [
+    { _id: lockedId, ...makeProject({ title: "Edited Teacher's Day" }) },
+    { ...makeProject({ title: "Leadership Summit" }) },
+  ];
+
+  const result = buildAddedProjects({
+    existingProjects,
+    submittedProjects,
+    lockedCount: 1,
+    user: { _id: new mongoose.Types.ObjectId() },
+  });
+
+  assert.match(result.error, /Approved projects cannot be edited or removed/);
+});
+
+test("buildAddedProjects requires at least one project beyond the locked set", () => {
+  const lockedId = new mongoose.Types.ObjectId().toString();
+  const result = buildAddedProjects({
+    existingProjects: [
+      { _id: lockedId, ...makeProject(), approvalStatus: "Approved" },
+    ],
+    submittedProjects: [{ _id: lockedId, ...makeProject() }],
+    lockedCount: 1,
+    user: { _id: new mongoose.Types.ObjectId() },
+  });
+
+  assert.match(result.error, /Add at least one new project/);
+});
+
+test("markAddedBatchStatus only marks projects after the locked count", () => {
+  const document = {
+    lockedProjectCount: 1,
+    plan: {
+      projects: [
+        { title: "Approved project", approvalStatus: "Approved" },
+        { title: "Added project", approvalStatus: "Pending" },
+      ],
+    },
+  };
+
+  markAddedBatchStatus(document, "Rejected");
+
+  assert.equal(document.plan.projects[0].approvalStatus, "Approved");
+  assert.equal(document.plan.projects[1].approvalStatus, "Rejected");
+});
+
+test("shapeApprovedSnapshot presents the stored plan as the approved version", () => {
+  const document = {
+    _id: new mongoose.Types.ObjectId(),
+    title: "Organization Plan AY 2026-2027",
+    documentType: "Activity Plan",
+    schoolYear: "2026-2027",
+    approvedSnapshot: {
+      title: "Organization Plan AY 2026-2027",
+      plan: {
+        vision: "A united student body.",
+        mission: "Serve the students.",
+        backgrounder: "The official student organization.",
+        projects: [],
+      },
+      totalBudget: 15000,
+      approvedAt: new Date("2026-08-01T00:00:00.000Z"),
+      approvedBy: new mongoose.Types.ObjectId(),
+    },
+  };
+
+  const shaped = shapeApprovedSnapshot(document);
+
+  assert.equal(shaped.status, "Approved");
+  assert.equal(shaped.plan.vision, "A united student body.");
+  assert.equal(shaped.totalBudget, 15000);
+  assert.equal(shaped.isPreviousApprovedVersion, true);
+});
+
 

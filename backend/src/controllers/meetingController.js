@@ -27,28 +27,56 @@ const normalizeTargetYear = (value) => {
   return match || null;
 };
 
+// Match the frontend program label: prefer the capital letters already in the
+// program name ("BS Information Technology" -> "BSIT"), then fall back to the
+// initials, then to the alphanumeric characters. This keeps a meeting target
+// comparable with a student's stored program.
+const normalizeTargetProgram = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (text.length > 40) return null;
+
+  const capitals = (text.match(/[A-Z0-9]/g) || []).join("");
+  if (capitals.length >= 2) return capitals.toUpperCase();
+
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > 1) {
+    const initials = words
+      .map((word) => (word.match(/[A-Za-z0-9]/) || [""])[0])
+      .join("")
+      .toUpperCase();
+    if (initials.length >= 2) return initials;
+  }
+
+  const letters = (text.match(/[A-Za-z0-9]/g) || []).join("");
+  return letters ? letters.toUpperCase() : "";
+};
+
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Year/section of the viewer (student profile first, roster row fallback).
-// Returns null for staff, who see every meeting in their org.
+// Program/year/section of the viewer (student profile first, roster row
+// fallback). Returns null for staff, who see every meeting in their org.
 const getViewerAcademics = async (user, organization) => {
   if (!isAcademicScopedViewer(user)) return null;
+  let program = "";
   let year = "";
   let section = "";
   try {
     const profile = await StudentProfile.findOne({ user: user._id }).select(
-      "yearLevel section",
+      "program yearLevel section",
     );
     if (profile) {
+      program = normalizeTargetProgram(profile.program) || "";
       year = normalizeTargetYear(profile.yearLevel) || "";
       section = String(profile.section || "").trim();
     }
-    if ((!year || !section) && user.email && organization) {
+    if ((!program || !year || !section) && user.email && organization) {
       const row = await Member.findOne({
         organization,
         email: String(user.email).toLowerCase().trim(),
-      }).select("year section");
+      }).select("program year section");
       if (row) {
+        if (!program) program = normalizeTargetProgram(row.program) || "";
         if (!year) year = normalizeTargetYear(row.year) || "";
         if (!section) section = String(row.section || "").trim();
       }
@@ -56,17 +84,32 @@ const getViewerAcademics = async (user, organization) => {
   } catch {
     // Academics unknown: viewer only sees untargeted meetings.
   }
-  return { year, section };
+  return { program, year, section };
 };
 
-// Narrows a meeting query by the optional year/section targets. A meeting
-// passes when its target is blank (or missing on legacy records) or matches
-// the viewer. Staff skip narrowing entirely.
+// Narrows a meeting query by the optional program/year/section targets. A
+// meeting passes when its target is blank (or missing on legacy records) or
+// matches the viewer. Staff skip narrowing entirely.
 const applyAcademicScope = async (query, user, organization) => {
   const academics = await getViewerAcademics(user, organization);
   if (!academics) return query;
   const scoped = { ...query };
   scoped.$and = [...(query.$and || [])];
+  if (academics.program) {
+    scoped.$and.push({
+      $or: [
+        { targetProgram: { $in: ["", null] } },
+        {
+          targetProgram: new RegExp(
+            `^${escapeRegExp(academics.program)}$`,
+            "i",
+          ),
+        },
+      ],
+    });
+  } else {
+    scoped.$and.push({ targetProgram: { $in: ["", null] } });
+  }
   if (academics.year) {
     scoped.$and.push({
       $or: [
@@ -256,6 +299,13 @@ exports.createMeeting = async (req, res) => {
         message: "Choose a valid year level target.",
       });
     }
+    const targetProgram = normalizeTargetProgram(req.body?.targetProgram);
+    if (req.body?.targetProgram && targetProgram === null) {
+      return res.status(400).json({
+        success: false,
+        message: "Choose a valid program target.",
+      });
+    }
     const targetSection = String(req.body?.targetSection || "").trim();
     if (targetSection.length > 60) {
       return res.status(400).json({
@@ -287,6 +337,7 @@ exports.createMeeting = async (req, res) => {
       endDateTime: end,
       venue,
       audience: audience || "All Members",
+      targetProgram: targetProgram || "",
       targetYear: targetYear || "",
       targetSection,
       plan: planLink.data,
@@ -336,6 +387,16 @@ exports.updateMeeting = async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "Choose a valid meeting audience." });
+    }
+    if (req.body?.targetProgram !== undefined) {
+      const normalizedProgram = normalizeTargetProgram(req.body.targetProgram);
+      if (req.body.targetProgram && normalizedProgram === null) {
+        return res.status(400).json({
+          success: false,
+          message: "Choose a valid program target.",
+        });
+      }
+      meeting.targetProgram = normalizedProgram || "";
     }
     if (req.body?.targetYear !== undefined) {
       const normalizedYear = normalizeTargetYear(req.body.targetYear);
@@ -750,5 +811,6 @@ exports.saveAttendance = async (req, res) => {
 exports.applyAudienceScope = applyAudienceScope;
 exports.applyAcademicScope = applyAcademicScope;
 exports.normalizeTargetYear = normalizeTargetYear;
+exports.normalizeTargetProgram = normalizeTargetProgram;
 exports.withViewedFlag = withViewedFlag;
 exports.withJoinInfo = withJoinInfo;

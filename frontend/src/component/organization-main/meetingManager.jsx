@@ -5,6 +5,10 @@ import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { capitalizeTitle } from "../../util/textFormat";
 import { confirmDialog } from "../confirmModal";
 import {
+  AUDIENCE_ORG_OFFICERS,
+  buildAudienceGroups,
+} from "../../util/audienceOptions";
+import {
   PAST,
   UPCOMING,
   partitionMeetingsByStatus,
@@ -18,6 +22,7 @@ const emptyForm = {
   endDateTime: "",
   venue: "",
   audience: "All Members",
+  targetProgram: "",
   targetYear: "",
   targetSection: "",
 };
@@ -30,8 +35,6 @@ const getProjectTitleLine = (project) =>
 
 const getProjectLabel = (project) =>
   project?.programService || getProjectTitleLine(project) || "Untitled project";
-
-const YEAR_OPTIONS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"];
 
 // Standard meeting venues. "Others" reveals a free-text field for custom
 // locations chosen by the organization leader.
@@ -119,26 +122,20 @@ export default function MeetingManager() {
   const [attendanceFilter, setAttendanceFilter] = useState("All");
   const [isAttendanceLoading, setIsAttendanceLoading] = useState(false);
   const [isAttendanceSaving, setIsAttendanceSaving] = useState(false);
-  // Section suggestions for the optional section target.
-  const [sectionOptions, setSectionOptions] = useState([]);
-  const [sectionsLoaded, setSectionsLoaded] = useState(false);
+  // Audience options come from the organization roster, like the resolution
+  // audience selector (All members, BSIS, BSIT, Org Officers).
+  const [rosterMembers, setRosterMembers] = useState([]);
+  const [audienceLoaded, setAudienceLoaded] = useState(false);
 
-  const ensureSectionOptions = async () => {
-    if (sectionsLoaded) return;
+  const ensureAudienceOptions = async () => {
+    if (audienceLoaded) return;
     try {
       const roster = await API.get("/orgmembers");
-      const sections = [
-        ...new Set(
-          (Array.isArray(roster) ? roster : [])
-            .map((member) => String(member.section || "").trim())
-            .filter(Boolean),
-        ),
-      ].sort((a, b) => a.localeCompare(b));
-      setSectionOptions(sections);
+      setRosterMembers(Array.isArray(roster) ? roster : []);
     } catch {
-      // Suggestions are optional; free-text entry still works.
+      // Suggestions are optional; the saved values still render.
     } finally {
-      setSectionsLoaded(true);
+      setAudienceLoaded(true);
     }
   };
 
@@ -193,6 +190,45 @@ export default function MeetingManager() {
     [planStatus.plan],
   );
 
+  const audienceProgram =
+    form.targetProgram === AUDIENCE_ORG_OFFICERS ? "" : form.targetProgram;
+  const audienceGroups = useMemo(
+    () =>
+      buildAudienceGroups(rosterMembers, {
+        program: audienceProgram,
+        year: form.targetYear,
+      }),
+    [rosterMembers, audienceProgram, form.targetYear],
+  );
+  const programOptions = useMemo(() => {
+    if (
+      !form.targetProgram ||
+      form.targetProgram === AUDIENCE_ORG_OFFICERS ||
+      audienceGroups.programs.includes(form.targetProgram)
+    ) {
+      return audienceGroups.programs;
+    }
+    return [form.targetProgram, ...audienceGroups.programs];
+  }, [audienceGroups.programs, form.targetProgram]);
+  const yearOptions = useMemo(() => {
+    if (
+      !form.targetYear ||
+      audienceGroups.years.includes(form.targetYear)
+    ) {
+      return audienceGroups.years;
+    }
+    return [form.targetYear, ...audienceGroups.years];
+  }, [audienceGroups.years, form.targetYear]);
+  const sectionOptions = useMemo(() => {
+    if (
+      !form.targetSection ||
+      audienceGroups.sections.includes(form.targetSection)
+    ) {
+      return audienceGroups.sections;
+    }
+    return [form.targetSection, ...audienceGroups.sections];
+  }, [audienceGroups.sections, form.targetSection]);
+
   // Keep the Upcoming/Past tabs in sync as meetings end over time.
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date().getTime()), 60000);
@@ -222,6 +258,29 @@ export default function MeetingManager() {
     }));
   };
 
+  // The audience dropdown mirrors the resolution form: All members, the
+  // organization's programs, and Org Officers. Changing the program clears the
+  // year and section filters so the meeting never keeps a group that no longer
+  // matches.
+  const handleTargetProgramChange = (event) => {
+    const value = event.target.value;
+    setForm((current) => ({
+      ...current,
+      targetProgram: value,
+      targetYear: "",
+      targetSection: "",
+    }));
+  };
+
+  const handleTargetYearChange = (event) => {
+    const value = event.target.value;
+    setForm((current) => ({
+      ...current,
+      targetYear: value,
+      targetSection: "",
+    }));
+  };
+
   // Choosing a Program / Service seeds the meeting with that plan project's
   // details. Both fields stay editable afterwards.
   const handlePlanProjectChange = (event) => {
@@ -246,7 +305,7 @@ export default function MeetingManager() {
     if (planRequired) return;
     resetForm();
     setIsFormOpen(true);
-    ensureSectionOptions();
+    ensureAudienceOptions();
   };
 
   const openEdit = (meeting) => {
@@ -261,11 +320,14 @@ export default function MeetingManager() {
       endDateTime: toDateTimeLocal(meeting.endDateTime),
       venue: meeting.venue || "",
       audience: meeting.audience || "All Members",
+      targetProgram:
+        meeting.targetProgram ||
+        (meeting.audience === "Officers" ? AUDIENCE_ORG_OFFICERS : ""),
       targetYear: meeting.targetYear || "",
       targetSection: meeting.targetSection || "",
     });
     setIsFormOpen(true);
-    ensureSectionOptions();
+    ensureAudienceOptions();
   };
 
   const closeForm = () => {
@@ -278,8 +340,13 @@ export default function MeetingManager() {
     setError("");
     setIsSaving(true);
     const { planProjectId } = form;
+    const isOrgOfficers = form.targetProgram === AUDIENCE_ORG_OFFICERS;
     const payload = {
       ...form,
+      audience: isOrgOfficers ? "Officers" : "All Members",
+      targetProgram: isOrgOfficers ? "" : form.targetProgram,
+      targetYear: isOrgOfficers ? "" : form.targetYear,
+      targetSection: isOrgOfficers ? "" : form.targetSection,
       startDateTime: toApiDateTime(form.startDateTime),
       endDateTime: toApiDateTime(form.endDateTime),
       // The meeting is grounded on one Program / Service from the approved
@@ -765,51 +832,60 @@ export default function MeetingManager() {
             )}
           </label>
           <label className="text-xs font-bold text-slate-700">
-            Targeted audience *
+            Audience *
             <select
-              name="audience"
-              value={form.audience}
-              onChange={updateField}
+              name="targetProgram"
+              value={form.targetProgram}
+              onChange={handleTargetProgramChange}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
             >
-              <option>All Members</option>
-              <option>Officers</option>
-            </select>
-          </label>
-          <label className="text-xs font-bold text-slate-700">
-            Year level target
-            <select
-              name="targetYear"
-              value={form.targetYear}
-              onChange={updateField}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-            >
-              <option value="">All year levels</option>
-              {YEAR_OPTIONS.map((year) => (
-                <option key={year} value={year}>
-                  {year} only
+              <option value="">All members</option>
+              {programOptions.map((program) => (
+                <option key={program} value={program}>
+                  {program}
                 </option>
               ))}
+              <option value={AUDIENCE_ORG_OFFICERS}>Org Officers</option>
             </select>
           </label>
-          <label className="text-xs font-bold text-slate-700">
-            Section target{" "}
-            <span className="font-normal text-slate-400">(optional)</span>
-            <input
-              name="targetSection"
-              value={form.targetSection}
-              onChange={updateField}
-              list="meeting-section-options"
-              maxLength={60}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
-              placeholder="BSIS - 2 A"
-            />
-            <datalist id="meeting-section-options">
-              {sectionOptions.map((section) => (
-                <option key={section} value={section} />
-              ))}
-            </datalist>
-          </label>
+          {form.targetProgram !== AUDIENCE_ORG_OFFICERS && (
+            <label className="text-xs font-bold text-slate-700">
+              Year level
+              <select
+                name="targetYear"
+                value={form.targetYear}
+                onChange={handleTargetYearChange}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
+              >
+                <option value="">All year levels</option>
+                {yearOptions.map((year) => (
+                  <option key={year} value={year}>
+                    {year}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {form.targetProgram !== AUDIENCE_ORG_OFFICERS && (
+            <label className="text-xs font-bold text-slate-700">
+              Section target{" "}
+              <span className="font-normal text-slate-400">(optional)</span>
+              <input
+                name="targetSection"
+                value={form.targetSection}
+                onChange={updateField}
+                list="meeting-section-options"
+                maxLength={60}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#4A0E17]"
+                placeholder="BSIS - 2 A"
+              />
+              <datalist id="meeting-section-options">
+                {sectionOptions.map((section) => (
+                  <option key={section} value={section} />
+                ))}
+              </datalist>
+            </label>
+          )}
           <label className="text-xs font-bold text-slate-700 md:col-span-2">
             Details
             <textarea
@@ -885,6 +961,11 @@ export default function MeetingManager() {
                     {(meeting.presentCount ?? 0) > 0 && (
                       <span className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                         ✓ {meeting.presentCount} attended
+                      </span>
+                    )}
+                    {meeting.targetProgram && (
+                      <span className="rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700">
+                        {meeting.targetProgram}
                       </span>
                     )}
                     {meeting.targetYear && (

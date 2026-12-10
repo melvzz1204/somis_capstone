@@ -71,6 +71,11 @@ function MeetingDetailModal({
             <span className="rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-1 text-[10px] font-bold text-[#7A610D]">
               Audience: {meeting.audience}
             </span>
+            {meeting.targetProgram && (
+              <span className="rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1 text-[10px] font-bold text-violet-700">
+                {meeting.targetProgram}
+              </span>
+            )}
             {meeting.targetYear && (
               <span className="rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1 text-[10px] font-bold text-violet-700">
                 {meeting.targetYear}
@@ -229,6 +234,11 @@ function MeetingCard({
             {isPast && presentCount > 0 && (
               <span className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                 ✓ {presentCount} attended
+              </span>
+            )}
+            {meeting.targetProgram && (
+              <span className="rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700">
+                {meeting.targetProgram}
               </span>
             )}
             {meeting.targetYear && (

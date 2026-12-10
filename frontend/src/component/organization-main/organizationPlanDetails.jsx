@@ -32,6 +32,28 @@ const getProjectTitleLine = (project) =>
     .map((line) => line.trim())
     .find(Boolean) || "";
 
+const getProjectApprovalBadge = (project) => {
+  if (project?.approvalStatus === "Rejected") {
+    return {
+      label: "New project rejected",
+      className: "border-rose-200 bg-rose-50 text-rose-700",
+    };
+  }
+  if (project?.approvalStatus === "Pending") {
+    return {
+      label: "New project - pending review",
+      className: "border-amber-200 bg-amber-50 text-amber-800",
+    };
+  }
+  if (project?.addedAfterApproval) {
+    return {
+      label: "Added after approval",
+      className: "border-sky-200 bg-sky-50 text-sky-800",
+    };
+  }
+  return null;
+};
+
 const getTextEntries = (items, legacyValue) => {
   if (Array.isArray(items)) {
     const filtered = items
@@ -198,6 +220,7 @@ export default function OrganizationPlanDetails({
               const projectKey = project._id || `${project.title}-${index}`;
               const titleLine = getProjectTitleLine(project);
               const isExpanded = isProjectExpanded(projectKey);
+              const approvalBadge = getProjectApprovalBadge(project);
 
               return (
                 <div
@@ -217,6 +240,13 @@ export default function OrganizationPlanDetails({
                       <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
                         {project.timeFrame || "Time frame not provided"}
                       </p>
+                      {approvalBadge && (
+                        <span
+                          className={`mt-1.5 inline-flex rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${approvalBadge.className}`}
+                        >
+                          {approvalBadge.label}
+                        </span>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">

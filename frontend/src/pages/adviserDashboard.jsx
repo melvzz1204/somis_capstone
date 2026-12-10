@@ -463,14 +463,22 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
   ).length;
 
   const pendingFeeCount = feeDrives.filter(
-    (fee) => fee.approvalStatus === "pending_adviser",
+    (fee) => fee.approvalStatus === "pending_adviser" && !fee.treasurerArchived,
   ).length;
   const rejectedFeeCount = feeDrives.filter(
-    (fee) => fee.approvalStatus === "rejected",
+    (fee) => fee.approvalStatus === "rejected" && !fee.treasurerArchived,
+  ).length;
+  const archivedFeeCount = feeDrives.filter(
+    (fee) => fee.treasurerArchived,
   ).length;
   const visibleFeeDrives = feeDrives.filter((fee) => {
-    if (feeView === "pending") return fee.approvalStatus === "pending_adviser";
-    if (feeView === "rejected") return fee.approvalStatus === "rejected";
+    if (feeView === "pending") {
+      return fee.approvalStatus === "pending_adviser" && !fee.treasurerArchived;
+    }
+    if (feeView === "rejected") {
+      return fee.approvalStatus === "rejected" && !fee.treasurerArchived;
+    }
+    if (feeView === "archived") return fee.treasurerArchived;
     return true;
   });
 
@@ -1006,6 +1014,11 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                     label: "Rejected",
                     count: rejectedFeeCount,
                   },
+                  {
+                    id: "archived",
+                    label: "Archived",
+                    count: archivedFeeCount,
+                  },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -1041,14 +1054,18 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                       ? "No dues collections for approval"
                       : feeView === "rejected"
                         ? "No rejected dues collections"
-                        : "No dues collections submitted"}
+                        : feeView === "archived"
+                          ? "No archived dues collections"
+                          : "No dues collections submitted"}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
                     {feeView === "pending"
                       ? "Collections waiting for your decision will appear here."
                       : feeView === "rejected"
                         ? "Collections you rejected will appear here."
-                        : "Collections created by the president will appear here."}
+                        : feeView === "archived"
+                          ? "Collections archived by the president will appear here."
+                          : "Collections created by the president will appear here."}
                   </p>
                 </div>
               ) : (
@@ -1067,7 +1084,11 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                     return (
                     <div
                       key={cardFeeId}
-                      className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-3"
+                      className={`rounded-2xl border p-5 shadow-xs space-y-3 ${
+                        fee.treasurerArchived
+                          ? "border-slate-200 bg-slate-100/70 opacity-80"
+                          : "border-slate-200/80 bg-white"
+                      }`}
                     >
                       <div className="flex flex-col gap-2">
                         <h4 className="text-sm font-bold leading-snug text-[#4A0E17]">
@@ -1097,6 +1118,17 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                                   ? "Adviser Rejected"
                                   : "Pending Adviser Approval"}
                           </span>
+                          {fee.treasurerArchived && (
+                            <span
+                              className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                                fee.status === "closed"
+                                  ? "border-slate-300 bg-slate-200/70 text-slate-600"
+                                  : "border-amber-200 bg-amber-50 text-amber-800"
+                              }`}
+                            >
+                              {fee.status === "closed" ? "Closed" : "Archived"}
+                            </span>
+                          )}
                           {fee.requiresClearance && (
                             <span className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-700">
                               Clearance
@@ -1245,7 +1277,8 @@ export default function AdviserDashboard({ portalRole = "adviser" }) {
                           </div>
                         )}
                       </div>
-                      {fee.approvalStatus === "pending_adviser" && (
+                      {fee.approvalStatus === "pending_adviser" &&
+                        !fee.treasurerArchived && (
                         <div className="flex gap-2 border-t border-slate-100 pt-3">
                           <button
                             type="button"

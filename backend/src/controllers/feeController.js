@@ -3,7 +3,6 @@ const Member = require("../models/MemberOrganization");
 const Payment = require("../models/Payment");
 const Transaction = require("../models/Transaction");
 const FundBorrowing = require("../models/FundBorrowing");
-const StudentFeeArchive = require("../models/StudentFeeArchive");
 const StudentProfile = require("../models/studentProfile");
 const Resolution = require("../models/Resolution");
 const DuesCollectionType = require("../models/DuesCollectionType");
@@ -882,7 +881,7 @@ const createDirectFee = async (req, res) => {
       org: targetOrgId,
       duesType: duesType._id,
       academicYear: activePeriod.academicYear,
-      status: { $ne: "archived" },
+      status: { $nin: ["archived", "closed"] },
       approvalStatus: { $ne: "rejected" },
     }).select("_id title status approvalStatus");
     if (existing) {
@@ -1014,7 +1013,7 @@ const getFees = async (req, res) => {
         user: req.user._id,
       }).select("yearLevel");
 
-      query.status = { $in: ["active", "archived"] };
+      query.status = { $in: ["active", "archived", "closed"] };
       // Members only see finalized (adviser-approved) collections.
       // `{ $in: ["approved", null] }` keeps legacy fees (no approval field)
       // visible while new collections require explicit adviser approval.
@@ -1110,6 +1109,7 @@ const getClearanceFees = async (req, res) => {
       org: { $in: scopedOrganizationIds },
       approvalStatus: { $in: ["approved", null] },
       academicYear: clearanceYear,
+      status: { $ne: "closed" },
     })
       .select(
         "title category amount academicYear semester status targetYearLevel targetMembers requiresClearance",
@@ -1176,6 +1176,12 @@ const updateFee = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Archived or closed fee collections cannot be edited.",
+      });
+    }
+    if (fee.treasurerArchived) {
+      return res.status(400).json({
+        success: false,
+        message: "Restore this dues collection before editing it.",
       });
     }
 
@@ -1308,6 +1314,13 @@ const updateFeeDueDate = async (req, res) => {
         .json({ success: false, message: "Fee collection not found." });
     }
 
+    if (fee.status === "closed") {
+      return res.status(400).json({
+        success: false,
+        message: "Closed dues collections cannot be edited.",
+      });
+    }
+
     if (fee.treasurerArchived) {
       return res.status(400).json({
         success: false,
@@ -1385,22 +1398,31 @@ const updateFeeDueDate = async (req, res) => {
 
 const archiveFee = async (req, res) => {
   try {
-    const fee = await Fee.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        org: req.user.organization,
-        treasurerArchived: { $ne: true },
-      },
-      { $set: { treasurerArchived: true } },
-      { new: true },
-    );
-
+    const fee = await Fee.findOne({
+      _id: req.params.id,
+      org: req.user.organization,
+    });
     if (!fee) {
       return res.status(404).json({
         success: false,
-        message: "Fee collection not found or already archived.",
+        message: "Fee collection not found.",
       });
     }
+    if (fee.status === "closed") {
+      return res.status(409).json({
+        success: false,
+        message: "Closed dues collections cannot be archived again.",
+      });
+    }
+    if (fee.treasurerArchived) {
+      return res.status(409).json({
+        success: false,
+        message: "This fee collection is already archived.",
+      });
+    }
+
+    fee.treasurerArchived = true;
+    await fee.save();
 
     await markDuesSeen(req.user._id);
     return res.json({
@@ -1419,24 +1441,6 @@ const archiveFee = async (req, res) => {
 };
 
 const restoreFee = async (req, res) => {
-  const fee = await Fee.findOneAndUpdate(
-    { _id: req.params.id, org: req.user.organization, treasurerArchived: true },
-    { $set: { treasurerArchived: false } },
-    { new: true },
-  );
-  if (!fee)
-    return res
-      .status(404)
-      .json({ success: false, message: "Archived fee collection not found." });
-  await markDuesSeen(req.user._id);
-  return res.json({
-    success: true,
-    message: "Fee collection restored.",
-    data: fee,
-  });
-};
-
-const deleteFee = async (req, res) => {
   const fee = await Fee.findOne({
     _id: req.params.id,
     org: req.user.organization,
@@ -1446,17 +1450,61 @@ const deleteFee = async (req, res) => {
     return res
       .status(404)
       .json({ success: false, message: "Archived fee collection not found." });
-  await Promise.all([
-    Payment.deleteMany({ fee: fee._id }),
-    Transaction.deleteMany({ fee: fee._id, organization: fee.org }),
-    StudentFeeArchive.deleteMany({ fee: fee._id }),
-    Fee.deleteOne({ _id: fee._id }),
-  ]);
+  if (fee.status === "closed") {
+    return res.status(409).json({
+      success: false,
+      message: "Closed dues collections cannot be restored.",
+    });
+  }
+  fee.treasurerArchived = false;
+  await fee.save();
   await markDuesSeen(req.user._id);
   return res.json({
     success: true,
-    message: "Fee collection permanently deleted.",
+    message: "Fee collection restored.",
+    data: fee,
   });
+};
+
+const closeFee = async (req, res) => {
+  try {
+    const fee = await Fee.findOne({
+      _id: req.params.id,
+      org: req.user.organization,
+    });
+    if (!fee) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Fee collection not found." });
+    }
+    if (fee.status === "closed") {
+      return res.status(409).json({
+        success: false,
+        message: "This dues collection is already closed.",
+      });
+    }
+
+    fee.status = "closed";
+    fee.treasurerArchived = true;
+    fee.closedAt = new Date();
+    fee.closedBy = req.user._id;
+    await fee.save();
+
+    await markDuesSeen(req.user._id);
+    return res.json({
+      success: true,
+      message:
+        "Dues collection closed. Payment records are kept for audit.",
+      data: fee,
+    });
+  } catch (error) {
+    console.error("Error closing fee record:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server Error: Could not close fee record.",
+      error: error.message,
+    });
+  }
 };
 
 // Applies an adviser decision to a fee. Due-date change requests are special:
@@ -1564,6 +1612,19 @@ const reviewFee = async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Fee collection not found." });
+    }
+
+    if (fee.status === "closed") {
+      return res.status(409).json({
+        success: false,
+        message: "Closed dues collections cannot be reviewed.",
+      });
+    }
+    if (fee.treasurerArchived) {
+      return res.status(409).json({
+        success: false,
+        message: "Archived dues collections cannot be reviewed.",
+      });
     }
 
     if (fee.approvalStatus !== "pending_adviser") {
@@ -1732,5 +1793,5 @@ module.exports = {
   getVerifiedPaymentAmount,
   archiveFee,
   restoreFee,
-  deleteFee,
+  closeFee,
 };

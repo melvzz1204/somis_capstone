@@ -6,6 +6,7 @@ import { useRealtimeRefresh } from "../../util/useRealtimeRefresh";
 import { useAcademicPeriods } from "../../util/useAcademicPeriods";
 import { useActivePeriodSync } from "../../util/useActivePeriodSync";
 import { formatPeso } from "../../util/formatCurrency";
+import { buildMasterListPdf } from "../../util/treasurerReportPdf";
 import {
   ACADEMIC_PERIOD_SEMESTERS,
   ACADEMIC_SEMESTER_RANK,
@@ -1000,6 +1001,42 @@ export default function TreasurerReports({
 
     setIsGenerating(true);
     try {
+      if (reportType === "master") {
+        const collectionLabel =
+          masterCollectionId === "all"
+            ? "All collections"
+            : masterCollectionOptions.find(
+                (option) => option.id === masterCollectionId,
+              )?.title || "Selected collection";
+        const statusLabel =
+          masterStatus === "all"
+            ? "All statuses"
+            : masterStatus.charAt(0).toUpperCase() + masterStatus.slice(1);
+
+        const result = await buildMasterListPdf({
+          rows: masterFilteredRows,
+          totals: masterTotals,
+          filters: { collectionLabel, statusLabel },
+          organization,
+          orgName,
+          activePeriod: { academicYear, semester },
+          generatedAt,
+          treasurerName: currentUser?.name || "",
+          presidentName,
+          adviserName,
+          filename: `${reportFileBase}.pdf`,
+        });
+
+        const sizeKb = Math.max(1, Math.round(result.bytes / 1024));
+        showToast(
+          `Dues Master List PDF downloaded (${result.pages} page${
+            result.pages === 1 ? "" : "s"
+          }, ${sizeKb} KB).`,
+          "success",
+        );
+        return;
+      }
+
       const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
         import("html2canvas-pro"),
         import("jspdf"),
@@ -1081,7 +1118,10 @@ export default function TreasurerReports({
       showToast("Report downloaded as PDF.", "success");
     } catch (error) {
       console.error("Unable to generate the report PDF:", error);
-      showToast("Unable to generate the PDF. Please try again.", "error");
+      showToast(
+        "Unable to generate the PDF. Use CSV export or Print instead.",
+        "error",
+      );
     } finally {
       setIsGenerating(false);
     }

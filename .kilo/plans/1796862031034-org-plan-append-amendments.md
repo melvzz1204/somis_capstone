@@ -1,66 +1,151 @@
-# Remove dashboard Refresh buttons in favor of realtime updates
+# Full system reset: keep only the OVPSAS account
 
 ## Goal
 
-Remove the redundant manual Refresh buttons from dashboard headers and dashboard panels. Every affected list already subscribes to the websocket `data-updated` broadcast, so the buttons add clutter without adding functionality.
+Reset the database to a clean slate.
 
-## Decision
+Delete every account except the OVPSAS administrator, along with all student profiles, members, organizations, and transactional records.
 
-Remove dashboard refresh controls. Keep automatic fallback behavior so a disconnected socket still recovers without a button.
+## Confirmed scope
 
-## Scope
+Delete:
 
-Remove these refresh buttons and their now-unused imports:
+- All users except the selected OVPSAS administrator.
+- All student profiles.
+- All members and roster rows.
+- All organizations, including parent organizations, suborganizations, and class organizations.
+- All transactional records, including organization documents, resolutions, meetings, fees, dues types, payments, transactions, borrowings, repayments, events, attendance, fines, announcements, proposals, and student fee archives.
+- Every other non-whitelisted database collection.
 
-- `frontend/src/pages/adviserDashboard.jsx`: Refresh button above the dues list and above the expenses list.
-- `frontend/src/pages/orgDashboard.jsx`: Refresh button in the dues header.
-- `frontend/src/component/organization-main/organizationDocumentWorkspace.jsx`: Refresh button in the document header.
-- `frontend/src/component/organization-main/adminResolutionWorkspace.jsx`: icon-only Refresh resolutions button.
-- `frontend/src/component/organization-main/studentVerificationReview.jsx`: Refresh button in the verification header.
-- `frontend/src/component/organization-main/resolutionList.jsx`: Refresh button and the `onRefresh` prop.
-- `frontend/src/component/organization-main/secretaryDashboard.jsx`: stop passing `onRefresh` to `resolutionList`.
-- `frontend/src/component/organization-main/attendanceFinesManager.jsx`: Refresh button.
+Keep:
 
-Keep these controls:
+- The selected OVPSAS administrator account.
+- Colleges and their programs.
+- Academic period settings.
+- The administrator's avatar file.
+- Backups and logs.
+- Database indexes and schema definitions.
 
-- `accomplishmentReportModal.jsx` "Regenerate draft" button. It generates data and is not a refresh control.
-- All realtime subscriptions, reconnect handlers, visibility handlers, and existing polling intervals.
-- Any refresh action that recomputes data rather than only reloading a list.
+All other roles are deleted: director, dean, adviser, organization president, secretary, treasurer, PIO, class president, class treasurer, and student.
 
-## Implementation tasks
+## Safety rules
 
-1. Remove the refresh button JSX from each file in scope. Keep the existing `load...` or `refresh...` functions because realtime and fallback polling still call them.
-2. Remove `RefreshCw` from each file where it is no longer used. Keep `LoaderCircle` where it is still used.
-3. In `resolutionList.jsx`, remove the `onRefresh` prop and the button block that renders when `onRefresh` is provided. Remove the `onRefresh={refreshResolutions}` prop from `secretaryDashboard.jsx`.
-4. Preserve loading and error states. The load functions already set those states; removing the button must not remove the indicators.
-5. Add a fallback refresh interval only where the list has no existing interval. Use `fallbackMs: 60_000` so it runs only while the socket is disconnected:
-   - `organizationDocumentWorkspace.jsx`: `useRealtimeRefresh(["organization-documents"], refreshDocuments, { fallbackMs: 60_000 })`.
-   - `adminResolutionWorkspace.jsx`: add `{ fallbackMs: 60_000 }`.
-   - `studentVerificationReview.jsx`: add `{ fallbackMs: 60_000 }`.
-   - `attendanceFinesManager.jsx`: add `{ fallbackMs: 60_000 }`.
-   - `secretaryDashboard.jsx`: add `fallbackMs: 60_000` to the existing realtime options.
-6. Do not add another interval to `adviserDashboard.jsx` or `orgDashboard.jsx`. They already refresh dues and expenses every 15 seconds while the relevant tab is open.
-7. Check the header layout after removal so the remaining controls stay aligned and no empty gap remains.
+- Create a new script at `backend/scripts/resetSystemData.js`.
+- Dry run by default. No deletion without `--confirm=RESET`.
+- Refuse to run when `NODE_ENV=production` unless `--allow-production` is passed.
+- Take a full JSON backup of every collection before deleting anything.
+- Copy the entire uploads folder to the backup folder before recreating it.
+- Abort if the backup fails.
+- Abort if no OVPSAS admin account is found.
+- If more than one `admin` user exists, require `--keep-email=<ovpsas email>`.
+- Abort if `--keep-email` does not match an `admin` user.
+- Print the database name, administrator identity, kept collections, delete counts, and backup path before asking for confirmation.
 
-## Out of scope
+## Script behavior
 
-- Removing or changing the websocket implementation.
-- Removing the "Regenerate draft" action.
-- Removing the notification badges, filter tabs, or polling intervals.
-- Adding a visible "Live" indicator.
+1. Connect to MongoDB using `MONGO_URI`.
+
+2. Find administrator candidates:
+
+   ```js
+   const admins = await User.find({ role: "admin" })
+     .select("_id name email avatar organization status")
+     .lean();
+   ```
+
+   - If `--keep-email` is provided, select that account case-insensitively.
+   - Otherwise, require exactly one administrator.
+   - If multiple administrators exist without `--keep-email`, abort and print their names and emails.
+
+3. Enumerate every collection:
+
+   ```js
+   const collections = await db.listCollections().toArray();
+   ```
+
+4. Define the keep list:
+
+   - `users`: keep only the selected administrator `_id` values.
+   - `colleges`: keep all documents.
+   - `academicperiodsettings`: keep all documents.
+   - Every other collection: delete all documents.
+
+5. Dry-run output:
+
+   - Database name.
+   - Selected administrator name, email, role, and ID.
+   - Kept collections with document counts.
+   - Collections to be emptied with document counts.
+   - Total documents to delete.
+   - Uploads folder size and planned backup path.
+   - Explicit message: “Nothing was deleted.”
+
+6. On `--confirm=RESET`:
+
+   - Create `backend/backups/full-reset-<timestamp>/`.
+   - Export every collection to `<collection>.json`.
+   - Write `manifest.json` with:
+     - Database name
+     - Timestamp
+     - Kept administrator email and ID
+     - Kept and deleted collections
+     - Document counts
+   - Copy `backend/uploads` to `backups/full-reset-<timestamp>/uploads/`.
+   - Delete every user except the selected administrator.
+   - Delete every document in every non-whitelisted collection.
+   - Clear `organization` on the kept administrator because all organizations are deleted.
+   - Update `academicperiodsettings.updatedBy` to the kept administrator or `null`.
+   - Preserve the administrator avatar:
+     - If the avatar path exists in the uploads backup, copy it into the recreated `backend/uploads/avatars/` folder.
+     - If the file is missing, set the avatar field to `null`.
+   - Recreate the standard upload folders:
+     - `avatars`
+     - `organization-documents`
+     - `proposals`
+     - `receipts`
+     - `resolutions`
+     - `student-verification`
+   - Print final counts and the backup path.
+
+7. Add `--backup-only` so the backup can be tested without deleting anything.
+
+8. Add `--keep-email=<email>` for selecting one administrator when multiple admin accounts exist.
+
+9. Optional restore helper:
+
+   - Add `backend/scripts/restoreFullBackup.js --path=backups/full-reset-<timestamp>`.
+   - Restore each JSON file into its collection with `insertMany`.
+   - Restore the uploads backup.
+   - Use only when the reset must be rolled back.
 
 ## Validation
 
-- Run `cd frontend; npm run build`.
-- Run ESLint on all changed files.
-- Two-session test: with two browsers, create, approve, archive, close, and pay dues, submit resolutions, update documents, and update student verification records. Confirm each dashboard updates without a Refresh button.
-- Disconnect the websocket or go offline, keep the tab visible, and wait 60 seconds. Confirm the fallback refresh runs for the lists that have `fallbackMs`.
-- Reconnect and confirm the `connect` handler refreshes the lists once.
-- Confirm the adviser and president dues lists still refresh every 15 seconds while their tabs are open.
-- Confirm no unused `RefreshCw` imports, no unused `onRefresh` prop, and no empty gaps in the headers.
+- Run the dry run and review every collection count.
+- Run `--backup-only` and confirm the backup folder and manifest are complete.
+- On a copy of the database, run the full reset.
+- Confirm:
+  - Exactly the OVPSAS administrator remains in `users`.
+  - `colleges` and `academicperiodsettings` are unchanged.
+  - `organizations`, `members`, `studentprofiles`, `fees`, `payments`, `transactions`, `resolutions`, `meetings`, `events`, `organizationdocuments`, and all other non-whitelisted collections are empty.
+  - The OVPSAS account can log in.
+  - The admin dashboard loads without an organization.
+  - The administrator avatar still displays.
+  - The standard upload folders exist.
+  - A new organization and adviser setup link can be created.
+- Confirm the backup can be restored.
 
 ## Risks
 
-- If a realtime resource name is missing or misspelled, removing the button reduces manual recovery. The two-session test must cover every affected resource.
-- A long disconnect with a hidden tab still relies on the visibility handler or fallback. Keep both.
-- Do not remove the accomplishment report regenerate action; it performs generation, not a reload.
+- The reset is irreversible without the backup.
+- All organizations must be recreated manually after the reset.
+- Advisers, directors, officers, and students must be recreated or re-registered.
+- The administrator's password is preserved. If it is unknown, use the password reset flow.
+- Deleting all organizations removes their dues types, documents, and financial history.
+- Keep the backup folder outside version control.
+
+## Out of scope
+
+- Recreating the real organizations, advisers, and directors after the reset.
+- Changing the college and program catalog.
+- Changing the active academic period.
+- Migrating data from another system.

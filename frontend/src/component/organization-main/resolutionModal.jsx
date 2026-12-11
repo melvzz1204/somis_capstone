@@ -1683,6 +1683,9 @@ export default function ResolutionModal({
       ...effectiveProposal,
       ...audiencePayload,
       proposalType: proposal.proposalType,
+      // Send a numeric value. The form formats the amount with commas, and
+      // Number("1,100.00") is NaN on the server.
+      duesCollectionAmount: collectionAmount,
       duesCollectionTargetYearLevel:
         proposal.duesCollectionTargetYearLevel || "All",
       duesSuggestedRate: duesSuggestion.rate,

@@ -349,6 +349,19 @@ test("buildActivityProposal clears the dues plan when not required", () => {
   assert.equal(proposal.duesCollectionAmount, 0);
 });
 
+test("buildActivityProposal parses a comma-formatted dues amount", () => {
+  const proposal = buildActivityProposal({
+    requiresFeeCollection: true,
+    proposalType: "collection",
+    duesCollectionTitle: "Intrams 2026",
+    duesCollectionCategory: "intrams_fee",
+    duesCollectionAmount: "1,100.50",
+    duesCollectionReason: "Annual intramurals",
+  });
+
+  assert.equal(proposal.duesCollectionAmount, 1100.5);
+});
+
 test("validateDuesPlan requires a complete plan", () => {
   assert.equal(
     validateDuesPlan({ requiresFeeCollection: true }),

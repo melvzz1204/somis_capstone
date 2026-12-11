@@ -586,7 +586,11 @@ const buildActivityProposal = (raw = {}, attachments = []) => {
     )
       .trim()
       .slice(0, 150);
-    const duesAmount = Number(proposal.duesCollectionAmount);
+    const duesAmount = Number(
+      String(proposal.duesCollectionAmount ?? "")
+        .replace(/,/g, "")
+        .trim(),
+    );
     proposal.duesCollectionAmount =
       Number.isFinite(duesAmount) && duesAmount >= 0
         ? roundMoney(duesAmount)
